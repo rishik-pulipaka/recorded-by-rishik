@@ -16,6 +16,9 @@ Go to: **Vercel Dashboard → Project → Settings → Environment Variables**
 | `NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL` | `/dashboard` |
 | `NEXT_PUBLIC_API_URL` | Your backend URL (e.g. `https://your-api.onrender.com`) |
 | `NEXT_PUBLIC_GA_MEASUREMENT_ID` | Your `G-XXXXXXXXXX` GA4 ID (optional) |
+| `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name (gallery/hero images) |
+| `CLOUDINARY_API_KEY` | Cloudinary API key |
+| `CLOUDINARY_API_SECRET` | Cloudinary API secret |
 
 **Where to get Clerk keys:**
 Clerk Dashboard (dashboard.clerk.com) → your app → API Keys
@@ -38,6 +41,9 @@ NEXT_PUBLIC_CLERK_AFTER_SIGN_IN_URL=/dashboard
 NEXT_PUBLIC_CLERK_AFTER_SIGN_UP_URL=/dashboard
 NEXT_PUBLIC_API_URL=http://localhost:8000
 NEXT_PUBLIC_GA_MEASUREMENT_ID=
+CLOUDINARY_CLOUD_NAME=
+CLOUDINARY_API_KEY=
+CLOUDINARY_API_SECRET=
 ```
 
 Then run:
