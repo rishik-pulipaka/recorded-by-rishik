@@ -2,8 +2,8 @@
 
 A full-stack photography booking platform built with Next.js 16.2.6 / React 19, FastAPI, PostgreSQL, and Clerk auth. Clients can request instant quotes, book sessions, message the photographer, and receive gallery deliverables — all from a single polished interface.
 
-**Live:** https://recordedbyrishik.com  
-**API:** https://recorded-by-rishik-api.onrender.com
+**API (live, `/health` verified):** https://recorded-by-rishik-api.onrender.com  
+**Frontend:** Vercel deployment. Note: the custom domain `recordedbyrishik.com` referenced in `app/sitemap.ts` and internal docs does not currently resolve in DNS (NXDOMAIN, checked 2026-12-11), so it is not a working live URL until the domain/DNS is set up
 
 ---
 
@@ -90,7 +90,7 @@ Every state transition writes a `BookingEvent` row (audit log).
 
 ## Production today vs AWS-ready
 
-**Production today:** frontend on Vercel (https://recordedbyrishik.com), FastAPI backend on Render (https://recorded-by-rishik-api.onrender.com), PostgreSQL reached via `DATABASE_URL`, Clerk auth, Resend email, Google Calendar sync, and Cloudinary serving gallery/hero images. It is **not** running on AWS today.
+**Production today:** frontend deployed on Vercel (custom domain `recordedbyrishik.com` does not currently resolve — see note at top), FastAPI backend live on Render (https://recorded-by-rishik-api.onrender.com, `/health` returns ok), PostgreSQL reached via `DATABASE_URL`, Clerk auth, Resend email, Google Calendar sync, and Cloudinary serving gallery/hero images. It is **not** running on AWS today.
 
 **AWS-ready, not AWS-hosted:** the code contains a real Redis cache layer and S3 presigned-upload flow, activated purely by environment variables (`REDIS_URL`, `S3_BUCKET` + AWS credentials). Until those are set against real AWS resources, the cache runs as an in-process fallback and the presign endpoint returns 503. Moving the data layer to RDS + ElastiCache + S3 is a deployment/account step, not a code rewrite — but it is not a pure env-var flip from Render either: ElastiCache is VPC-only and unreachable from Render, so literally running on RDS + S3 + ElastiCache requires compute inside the VPC. See `backend/AWS.md` for the honest options, costs, and teardown.
 
