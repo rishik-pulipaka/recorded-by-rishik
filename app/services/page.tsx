@@ -1,7 +1,12 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { Montserrat } from "next/font/google";
-import { PACKAGES, ADDONS, SHOOT_TYPES } from "@/lib/pricing";
+import { buildCatalog, formatMoney, isEmptyCatalog, type Catalog } from "@/lib/pricing";
+import { getPricing } from "@/lib/api";
+
+// Pricing comes from the API. Re-fetch at most once a minute; a failed fetch
+// (e.g. API unreachable at build time) renders the "temporarily unavailable" state.
+export const revalidate = 60;
 
 export const metadata: Metadata = {
   title: "Services & Pricing",
@@ -28,7 +33,7 @@ const FAQS = [
   },
   {
     q: "How do I receive my photos?",
-    a: "Edited photos are delivered via an online gallery link (Google Drive or Pixieset). You'll receive a download link with full-resolution files.",
+    a: "Edited photos are delivered through a secure gallery or download link, shared with you in your client dashboard. You'll be able to download your full-resolution files from there.",
   },
   {
     q: "What if I need to reschedule?",
@@ -36,13 +41,22 @@ const FAQS = [
   },
 ];
 
-// Group packages by shoot type for display
-const grouped = SHOOT_TYPES.map((type) => ({
-  ...type,
-  packages: PACKAGES.filter((p) => p.shootType === type.id),
-}));
+async function loadCatalog(): Promise<Catalog | null> {
+  try {
+    const catalog = buildCatalog(await getPricing({ revalidate }));
+    return isEmptyCatalog(catalog) ? null : catalog;
+  } catch {
+    return null;
+  }
+}
 
-export default function ServicesPage() {
+export default async function ServicesPage() {
+  const catalog = await loadCatalog();
+  // Group packages by shoot type for display
+  const grouped = (catalog?.shootTypes ?? [])
+    .map((type) => ({ ...type, packages: catalog!.packages.filter((p) => p.shootType === type.id) }))
+    .filter((type) => type.packages.length > 0);
+
   return (
     <div className={`text-secondary ${mono.className}`}>
 
@@ -57,6 +71,34 @@ export default function ServicesPage() {
           what fits your needs and get an instant quote.
         </p>
       </section>
+
+      {/* ── Pricing unavailable ───────────────────────────────────────── */}
+      {!catalog && (
+        <section className="py-16 px-4">
+          <div className="max-w-xl mx-auto border border-white/10 rounded-xl p-10 text-center flex flex-col items-center gap-4">
+            <h2 className={`text-xl ${semibold.className}`}>Pricing is temporarily unavailable</h2>
+            <p className="text-white/50 text-sm">
+              I couldn&apos;t load current packages and prices right now. Nothing here is a guess,
+              so I&apos;d rather show nothing than the wrong number. Please try again shortly,
+              or reach out and I&apos;ll send you pricing directly.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-3">
+              <Link
+                href="/book"
+                className={`px-8 py-3 bg-white text-black rounded-lg text-sm hover:bg-stone-100 transition-colors ${semibold.className} tracking-[1px]`}
+              >
+                Start a booking
+              </Link>
+              <Link
+                href="/contact"
+                className="px-8 py-3 border border-white/20 rounded-lg text-sm hover:bg-white/5 transition-colors"
+              >
+                Contact me
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* ── Packages grouped by type ──────────────────────────────────── */}
       {grouped.map((type, gi) => (
@@ -80,12 +122,12 @@ export default function ServicesPage() {
                 <div
                   key={pkg.id}
                   className={`relative border rounded-xl p-7 flex flex-col gap-4 transition-colors ${
-                    "popular" in pkg && pkg.popular
+                    pkg.popular
                       ? "border-white/40 bg-white/5"
                       : "border-white/10 hover:border-white/25"
                   }`}
                 >
-                  {"popular" in pkg && pkg.popular && (
+                  {pkg.popular && (
                     <span className="absolute -top-3 left-6 bg-white text-black text-xs px-3 py-0.5 rounded-full tracking-[1px] font-semibold">
                       MOST POPULAR
                     </span>
@@ -96,14 +138,14 @@ export default function ServicesPage() {
                   </div>
                   <div className="border-t border-white/10 pt-4 flex items-end justify-between">
                     <div>
-                      <p className={`text-3xl ${bold.className}`}>${pkg.price}</p>
+                      <p className={`text-3xl ${bold.className}`}>{formatMoney(pkg.price)}</p>
                       <p className="text-xs text-white/40 mt-0.5">
-                        {"pricePerPerson" in pkg && pkg.pricePerPerson
+                        {pkg.pricePerPerson
                           ? "per person"
                           : `${pkg.photos} edited photos`}
                       </p>
                     </div>
-                    {"pricePerPerson" in pkg && pkg.pricePerPerson ? (
+                    {pkg.pricePerPerson ? (
                       <p className="text-xs text-white/30">{pkg.photos}</p>
                     ) : null}
                   </div>
@@ -115,19 +157,22 @@ export default function ServicesPage() {
       ))}
 
       {/* Fine print */}
+      {catalog && (
       <div className="max-w-5xl mx-auto px-4 pb-4">
         <p className="text-white/30 text-xs">
           * Travel fees may apply depending on your location and will be confirmed before the session.
           Group session totals depend on the number of attendees.
         </p>
       </div>
+      )}
 
       {/* ── Add-ons ──────────────────────────────────────────────────── */}
+      {catalog && catalog.addons.length > 0 && (
       <section className="py-16 px-4 bg-stone-950/50">
         <div className="max-w-5xl mx-auto">
           <h2 className={`text-sm tracking-[4px] text-white/40 mb-10 ${mono.className}`}>ADD-ONS</h2>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {ADDONS.map((addon) => (
+            {catalog.addons.map((addon) => (
               <div
                 key={addon.id}
                 className="border border-white/10 rounded-xl p-6 flex items-center justify-between hover:border-white/25 transition-colors"
@@ -136,12 +181,13 @@ export default function ServicesPage() {
                   <p className={`${semibold.className}`}>{addon.name}</p>
                   <p className="text-sm text-white/50 mt-0.5">{addon.detail}</p>
                 </div>
-                <p className={`text-xl ${bold.className} ml-6 shrink-0`}>+${addon.price}</p>
+                <p className={`text-xl ${bold.className} ml-6 shrink-0`}>+{formatMoney(addon.price)}</p>
               </div>
             ))}
           </div>
         </div>
       </section>
+      )}
 
       {/* ── FAQ ──────────────────────────────────────────────────────── */}
       <section className="py-16 px-4">

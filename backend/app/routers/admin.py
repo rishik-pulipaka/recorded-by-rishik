@@ -493,6 +493,14 @@ def _ensure_slug_free(session: Session, slug: str | None, exclude_id: uuid.UUID 
         raise HTTPException(status_code=409, detail=f"Slug '{slug}' is already in use")
 
 
+@router.get("/pricing-rules", response_model=list[PricingRuleRead])
+def list_pricing_rules(session: Session = Depends(get_session)):
+    """All pricing rules for the admin editor, including inactive ones."""
+    return session.exec(
+        select(PricingRule).order_by(PricingRule.rule_type, PricingRule.sort_order, PricingRule.name)
+    ).all()
+
+
 @router.post("/pricing-rules", response_model=PricingRuleRead, status_code=201)
 def create_pricing_rule(
     payload: PricingRuleCreate, session: Session = Depends(get_session)

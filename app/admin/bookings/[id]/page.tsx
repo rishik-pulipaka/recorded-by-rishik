@@ -2,30 +2,12 @@ import { auth } from "@clerk/nextjs/server";
 import type { Metadata } from "next";
 import { Montserrat } from "next/font/google";
 import Link from "next/link";
-import BookingDetailClient from "./BookingDetailClient";
+import BookingDetailClient, { type BookingDetail } from "./BookingDetailClient";
 
 export const metadata: Metadata = { title: "Booking" };
 
 const mono = Montserrat({ subsets: ["latin"], weight: "400" });
 const bold = Montserrat({ subsets: ["latin"], weight: "800" });
-
-type BookingDetail = {
-  id: string;
-  shoot_type: string;
-  start_time: string;
-  end_time: string;
-  location: string;
-  status: string;
-  quote_total: number;
-  deposit_amount: number;
-  balance_paid: boolean;
-  special_notes: string | null;
-  client: { id: string; name: string; email: string; phone: string | null };
-  addons: { name: string; price: number }[];
-  messages: { id: string; sender_name: string; body: string; created_at: string; is_admin: boolean }[];
-  events: { event_type: string; created_at: string; payload: Record<string, unknown> }[];
-  deliverable: { gallery_url: string; notes: string | null; delivered_at: string } | null;
-};
 
 async function getBooking(id: string): Promise<BookingDetail | null> {
   try {

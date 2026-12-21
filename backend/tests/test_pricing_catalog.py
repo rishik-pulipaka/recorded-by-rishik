@@ -39,7 +39,7 @@ def test_seed_metadata_is_enough_to_render_the_site(pricing):
     group = pricing["group-headshot-md"]
     assert group.meta["price_per_person"] is True and group.unit == "per_person"
     assert group.meta["photos"] == "3 per person" and group.meta["duration_hours"] == 1.5
-    assert group.description == "$45 per person — 3 photos each"
+    assert group.description == "Priced per person — 3 photos each"
     assert pricing["rush"].meta == {"detail": "Receive photos in 48 hours"}
     assert pricing["headshots"].description.startswith("Professional headshots")
     assert pricing["weekend-surcharge"].meta["value"] == 15
@@ -197,3 +197,15 @@ def test_quote_errors_are_4xx_never_500(client, session, pricing):
     session.commit()
     assert _quote(client, addon_ids=["extra-edits"]).status_code == 422
     assert session.exec(select(Quote)).all() == []
+
+
+def test_admin_pricing_rules_include_inactive(client, session, as_admin, pricing):
+    pricing["rush"].active = False
+    session.add(pricing["rush"])
+    session.commit()
+    resp = client.get("/api/v1/admin/pricing-rules")
+    assert resp.status_code == 200
+    rush = [r for r in resp.json() if r["slug"] == "rush"][0]
+    assert rush["active"] is False
+    public = client.get("/api/v1/pricing").json()
+    assert all(r["slug"] != "rush" for r in public)
