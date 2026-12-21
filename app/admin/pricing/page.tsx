@@ -13,7 +13,7 @@ async function getPricing() {
     const { getToken } = await auth();
     const token = await getToken();
     const API = process.env.NEXT_PUBLIC_API_URL ?? "";
-    const res = await fetch(`${API}/api/v1/pricing`, {
+    const res = await fetch(`${API}/api/v1/admin/pricing-rules`, {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
     });

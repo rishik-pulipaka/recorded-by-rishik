@@ -20,7 +20,9 @@ from app.schemas.booking import (
     AddonSummary,
     DeliverableRead,
     RescheduleRequest,
+    DeliverableDownload,
 )
+from app.services.deliverables import build_download
 
 router = APIRouter()
 
@@ -211,3 +213,19 @@ def get_deliverables(
     return session.exec(
         select(Deliverable).where(Deliverable.booking_id == booking_id)
     ).first()
+
+
+@router.get("/bookings/{booking_id}/deliverables/download", response_model=DeliverableDownload)
+def download_deliverable(
+    booking_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+):
+    """Short-lived presigned URL for the delivered file; bytes come straight from S3."""
+    booking = session.get(Booking, booking_id)
+    if not booking or booking.deleted_at is not None or booking.client_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not your booking")
+    deliverable = session.exec(
+        select(Deliverable).where(Deliverable.booking_id == booking_id)
+    ).first()
+    return build_download(deliverable)

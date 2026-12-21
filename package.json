@@ -6,7 +6,8 @@
     "dev": "next dev --turbopack",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint app lib proxy.ts",
+    "typecheck": "tsc --noEmit",
     "migrate:images": "node --env-file=.env.local scripts/upload-to-cloudinary.mjs",
     "add-photos": "node --env-file=.env.local scripts/add-photos.mjs"
   },

@@ -1,13 +1,39 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Montserrat } from "next/font/google";
 import { useRouter } from "next/navigation";
-import { SHOOT_TYPES, PACKAGES, ADDONS, computeQuote } from "@/lib/pricing";
-import { submitBooking } from "@/lib/api";
+import {
+  buildCatalog,
+  formatMoney,
+  isEmptyCatalog,
+  toNumber,
+  type Addon,
+  type Catalog,
+  type Package,
+} from "@/lib/pricing";
+import {
+  getAvailability,
+  getPricing,
+  submitBooking,
+  type AvailabilitySlot,
+  type BookingPayload,
+  type QuoteRequest,
+} from "@/lib/api";
+import {
+  bookingEndIso,
+  computeStartOptions,
+  formatDuration,
+  formatPacificRange,
+  isValidDateString,
+  isValidIso,
+  pacificToday,
+} from "@/lib/scheduling";
+import { useQuote, type QuoteState } from "./useQuote";
 
 const mono = Montserrat({ subsets: ["latin"], weight: "400" });
 const semibold = Montserrat({ subsets: ["latin"], weight: "600" });
@@ -15,15 +41,26 @@ const bold = Montserrat({ subsets: ["latin"], weight: "800" });
 
 // ── Session storage key ────────────────────────────────────────────────────
 const STORAGE_KEY = "rbr-booking-state";
+const LOCATION_TBC = "To be confirmed";
 
 // ── Form state shape ───────────────────────────────────────────────────────
+interface SubmitAttempt {
+  /** JSON of the exact payload that was sent */
+  fingerprint: string;
+  key: string;
+}
+
 interface BookingDraft {
   step: number;
   shootType: string;
+  /** Package slug */
   packageId: string;
+  /** Add-on slugs */
   addonIds: string[];
+  /** YYYY-MM-DD (Pacific business date) */
   date: string;
-  timeSlot: string;
+  /** Start of the chosen slot, ISO with offset, exactly as the availability API returned it */
+  slotStart: string;
   locationType: "studio" | "client_choice" | "custom";
   locationAddress: string;
   name: string;
@@ -31,6 +68,8 @@ interface BookingDraft {
   phone: string;
   specialNotes: string;
   sessionId: string;
+  /** Idempotency key of the last submit attempt; reused only for an identical payload */
+  submitAttempt: SubmitAttempt | null;
 }
 
 const defaultDraft = (): BookingDraft => ({
@@ -39,7 +78,7 @@ const defaultDraft = (): BookingDraft => ({
   packageId: "",
   addonIds: [],
   date: "",
-  timeSlot: "",
+  slotStart: "",
   locationType: "client_choice",
   locationAddress: "",
   name: "",
@@ -47,7 +86,73 @@ const defaultDraft = (): BookingDraft => ({
   phone: "",
   specialNotes: "",
   sessionId: crypto.randomUUID(),
+  submitAttempt: null,
 });
+
+const str = (v: unknown, fallback = "") => (typeof v === "string" ? v : fallback);
+
+/**
+ * Restore a draft from sessionStorage. Tolerates older drafts (timeSlot "9:00",
+ * no quote/idempotency fields): unknown fields are dropped, and a draft with no
+ * valid slot is sent back to the date & time step to re-pick against live availability.
+ */
+function restoreDraft(raw: unknown): BookingDraft {
+  const base = defaultDraft();
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw as Record<string, unknown>;
+  const locationType =
+    r.locationType === "studio" || r.locationType === "custom" || r.locationType === "client_choice"
+      ? r.locationType
+      : base.locationType;
+  const attempt = r.submitAttempt as Partial<SubmitAttempt> | null | undefined;
+  const draft: BookingDraft = {
+    step: typeof r.step === "number" && r.step >= 1 && r.step <= 7 ? Math.floor(r.step) : 1,
+    shootType: str(r.shootType),
+    packageId: str(r.packageId),
+    addonIds: Array.isArray(r.addonIds) ? r.addonIds.filter((a): a is string => typeof a === "string") : [],
+    date: str(r.date),
+    slotStart: str(r.slotStart),
+    locationType,
+    locationAddress: str(r.locationAddress),
+    name: str(r.name),
+    email: str(r.email),
+    phone: str(r.phone),
+    specialNotes: str(r.specialNotes),
+    sessionId: str(r.sessionId) || base.sessionId,
+    submitAttempt:
+      attempt && typeof attempt.fingerprint === "string" && typeof attempt.key === "string"
+        ? { fingerprint: attempt.fingerprint, key: attempt.key }
+        : null,
+  };
+  if (!isValidDateString(draft.date) || draft.date < pacificToday()) {
+    draft.date = "";
+    draft.slotStart = "";
+  }
+  if (!isValidIso(draft.slotStart)) draft.slotStart = "";
+  if (!draft.date || !draft.slotStart) draft.step = Math.min(draft.step, 4);
+  return draft;
+}
+
+/** Drop selections that no longer exist in the live catalog. */
+function reconcileDraft(draft: BookingDraft, catalog: Catalog): { draft: BookingDraft; changed: boolean } {
+  let next = draft;
+  const patch = (p: Partial<BookingDraft>) => {
+    next = { ...next, ...p };
+  };
+  if (next.shootType && !catalog.shootTypes.some((t) => t.id === next.shootType)) {
+    patch({ shootType: "", packageId: "", addonIds: [], slotStart: "", step: Math.min(next.step, 1) });
+  }
+  if (next.packageId) {
+    const pkg = catalog.packages.find((p) => p.id === next.packageId);
+    if (!pkg || pkg.shootType !== next.shootType) {
+      patch({ packageId: "", slotStart: "", step: Math.min(next.step, 2) });
+    }
+  }
+  if (!next.shootType && next.step > 1) patch({ step: 1 });
+  const validAddons = next.addonIds.filter((id) => catalog.addons.some((a) => a.id === id));
+  if (validAddons.length !== next.addonIds.length) patch({ addonIds: validAddons });
+  return { draft: next, changed: next !== draft };
+}
 
 // ── Per-step Zod schemas ───────────────────────────────────────────────────
 const step6Schema = z.object({
@@ -57,29 +162,18 @@ const step6Schema = z.object({
   specialNotes: z.string().optional(),
 });
 
-// ── Time slot helpers ──────────────────────────────────────────────────────
-function generateSlots(dateStr: string) {
-  if (!dateStr) return [];
-  const slots = [];
-  for (let h = 9; h <= 18; h++) {
-    const label = h < 12 ? `${h}:00 AM` : h === 12 ? "12:00 PM" : `${h - 12}:00 PM`;
-    slots.push({ value: `${h}:00`, label });
-  }
-  return slots;
+function locationLabel(draft: BookingDraft): string {
+  if (draft.locationType === "studio") return "Studio";
+  if (draft.locationType === "client_choice") return "Client's choice";
+  return draft.locationAddress.trim();
 }
 
-function formatDate(dateStr: string) {
-  if (!dateStr) return "";
-  return new Date(dateStr + "T12:00:00").toLocaleDateString("en-US", {
-    weekday: "long",
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-  });
-}
-
-const today = new Date().toISOString().split("T")[0];
 const STEPS = ["Session Type", "Package", "Add-ons", "Date & Time", "Location", "Your Info", "Review"];
+
+type CatalogState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; catalog: Catalog };
 
 // ── Main component ─────────────────────────────────────────────────────────
 export default function BookPage() {
@@ -88,20 +182,57 @@ export default function BookPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [catalogState, setCatalogState] = useState<CatalogState>({ status: "loading" });
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const submittedRef = useRef(false);
 
   // Restore from sessionStorage
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(STORAGE_KEY);
-      if (saved) setDraft(JSON.parse(saved) as BookingDraft);
+      if (saved) setDraft(restoreDraft(JSON.parse(saved)));
     } catch {}
     setHydrated(true);
   }, []);
 
-  // Persist on every change
+  // Persist on every change (never after a successful submit)
   useEffect(() => {
-    if (hydrated) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(draft));
+    if (hydrated && !submittedRef.current) sessionStorage.setItem(STORAGE_KEY, JSON.stringify(draft));
   }, [draft, hydrated]);
+
+  // Load the pricing catalog from the API
+  useEffect(() => {
+    let cancelled = false;
+    setCatalogState({ status: "loading" });
+    getPricing()
+      .then((rules) => {
+        if (!cancelled) setCatalogState({ status: "ready", catalog: buildCatalog(rules) });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setCatalogState({
+            status: "error",
+            message: err instanceof Error ? err.message : "Couldn't load pricing.",
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogAttempt]);
+
+  // Once the catalog is known, clear restored selections that no longer exist
+  useEffect(() => {
+    if (!hydrated || catalogState.status !== "ready") return;
+    const { draft: cleaned, changed } = reconcileDraft(draftRef.current, catalogState.catalog);
+    if (changed) {
+      setDraft(cleaned);
+      setNotice("Some selections from your earlier session are no longer offered and were cleared. Please choose again.");
+    }
+  }, [hydrated, catalogState]);
 
   const update = useCallback((patch: Partial<BookingDraft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -111,52 +242,74 @@ export default function BookPage() {
   const next = useCallback(() => update({ step: Math.min(draft.step + 1, 7) }), [draft.step, update]);
   const back = useCallback(() => update({ step: Math.max(draft.step - 1, 1) }), [draft.step, update]);
 
-  const quote = computeQuote(draft.packageId, draft.addonIds);
+  const catalog = catalogState.status === "ready" ? catalogState.catalog : null;
+  const pkg = catalog?.packages.find((p) => p.id === draft.packageId) ?? null;
+  const selectedAddons = catalog
+    ? draft.addonIds.map((id) => catalog.addons.find((a) => a.id === id)).filter((a): a is Addon => !!a)
+    : [];
+
+  // Backend quote: needs a package and a date. Location is "To be confirmed" until it is chosen.
+  const finalLocation = locationLabel(draft);
+  const quoteParams: QuoteRequest | null =
+    pkg && draft.shootType && isValidDateString(draft.date) && draft.date >= pacificToday()
+      ? {
+          session_id: draft.sessionId,
+          shoot_type: draft.shootType,
+          package_id: pkg.id,
+          addon_ids: selectedAddons.map((a) => a.id),
+          date: draft.date,
+          location: draft.step >= 6 && finalLocation ? finalLocation : LOCATION_TBC,
+        }
+      : null;
+  const { state: quoteState, retry: retryQuote, ensure: ensureQuote } = useQuote(quoteParams);
 
   const handleSubmit = async () => {
+    if (!pkg || !quoteParams || !draft.slotStart) {
+      setSubmitError("Your booking is incomplete. Please choose a package, date and time.");
+      return;
+    }
     setIsSubmitting(true);
     setSubmitError(null);
     try {
-      const locationStr =
-        draft.locationType === "studio"
-          ? "Studio"
-          : draft.locationType === "client_choice"
-          ? "Client's choice"
-          : draft.locationAddress;
+      // A fresh backend quote for exactly what is being submitted.
+      const quote = await ensureQuote({ ...quoteParams, location: finalLocation || LOCATION_TBC });
 
-      const pkg = PACKAGES.find((p) => p.id === draft.packageId);
-      if (!pkg) throw new Error("Invalid package");
-
-      const startDatetime = new Date(`${draft.date}T${draft.timeSlot}:00`);
-      const endDatetime = new Date(startDatetime.getTime() + pkg.durationHours * 3600000);
-
-      const payload = {
-        quote_id: draft.sessionId, // Placeholder until backend returns real quote ID
+      const payload: BookingPayload = {
+        quote_id: quote.id,
         shoot_type: draft.shootType,
-        package_id: draft.packageId,
-        addon_ids: draft.addonIds,
-        start_time: startDatetime.toISOString(),
-        end_time: endDatetime.toISOString(),
-        location: locationStr,
+        package_id: pkg.id,
+        addon_ids: quoteParams.addon_ids,
+        start_time: draft.slotStart,
+        end_time: bookingEndIso(draft.slotStart, pkg.durationHours),
+        location: finalLocation || LOCATION_TBC,
         special_notes: draft.specialNotes || null,
         name: draft.name,
         email: draft.email,
         phone: draft.phone,
       };
 
-      let bookingId = "demo";
-      try {
-        const result = (await submitBooking(payload)) as { id: string };
-        bookingId = result.id;
-      } catch {
-        // Backend not connected — proceed to confirmation with demo ID
-        bookingId = "demo";
+      // Same payload => same Idempotency-Key (safe retry); changed payload => new key.
+      const fingerprint = JSON.stringify(payload);
+      const key =
+        draft.submitAttempt?.fingerprint === fingerprint ? draft.submitAttempt.key : crypto.randomUUID();
+      if (draft.submitAttempt?.key !== key) {
+        setDraft((prev) => ({ ...prev, submitAttempt: { fingerprint, key } }));
       }
 
+      const result = await submitBooking(payload, key);
+      submittedRef.current = true;
       sessionStorage.removeItem(STORAGE_KEY);
-      router.push(`/book/confirmation/${bookingId}`);
+      router.push(`/book/confirmation/${result.id}`);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
+      const message = err instanceof Error ? err.message : "Something went wrong. Please try again.";
+      const status = (err as { status?: number }).status;
+      setSubmitError(
+        status === 409
+          ? `${message}. Your details are saved. Review your selections or pick another time, then try again.`
+          : message
+      );
+      // A quote the backend rejected (expired/used) must be replaced before the next attempt.
+      if (/quote/i.test(message)) retryQuote();
     } finally {
       setIsSubmitting(false);
     }
@@ -169,6 +322,49 @@ export default function BookPage() {
       </div>
     );
   }
+
+  if (catalogState.status === "loading") {
+    return (
+      <div className={`min-h-screen bg-primary text-secondary flex flex-col items-center justify-center gap-4 ${mono.className}`}>
+        <div className="w-6 h-6 border-2 border-white/20 border-t-white rounded-full animate-spin" />
+        <p className="text-sm text-white/50">Loading packages and pricing…</p>
+      </div>
+    );
+  }
+
+  if (catalogState.status === "error" || isEmptyCatalog(catalog)) {
+    const isError = catalogState.status === "error";
+    return (
+      <div className={`min-h-screen bg-primary text-secondary flex items-center justify-center px-4 ${mono.className}`}>
+        <div className="max-w-md text-center flex flex-col items-center gap-4">
+          <h1 className={`text-2xl ${bold.className}`}>
+            {isError ? "We couldn't load pricing" : "Booking isn't available right now"}
+          </h1>
+          <p className="text-sm text-white/60">
+            {isError
+              ? `${catalogState.message} Nothing has been submitted.`
+              : "There are no packages available to book at the moment. Please check back soon or send me a message."}
+          </p>
+          <div className="flex gap-3">
+            <button
+              onClick={() => setCatalogAttempt((n) => n + 1)}
+              className={`px-6 py-3 rounded-lg bg-white text-black text-sm hover:bg-stone-100 transition-colors ${semibold.className}`}
+            >
+              Try again
+            </button>
+            <Link
+              href="/contact"
+              className="px-6 py-3 rounded-lg border border-white/20 text-sm hover:bg-white/5 transition-colors"
+            >
+              Contact me
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const readyCatalog = catalog as Catalog;
 
   return (
     <div className={`min-h-screen bg-primary text-secondary ${mono.className}`}>
@@ -224,17 +420,53 @@ export default function BookPage() {
             <h1 className={`text-2xl sm:text-3xl ${bold.className}`}>{STEPS[draft.step - 1]}</h1>
           </div>
 
+          {notice && (
+            <div className="mb-6 flex items-start justify-between gap-4 text-sm text-amber-300 border border-amber-400/20 bg-amber-400/5 rounded-lg p-3">
+              <p>{notice}</p>
+              <button onClick={() => setNotice(null)} className="text-xs text-white/40 hover:text-white shrink-0">
+                dismiss
+              </button>
+            </div>
+          )}
+
           {draft.step === 1 && (
-            <Step1 value={draft.shootType} onChange={(v) => { update({ shootType: v }); next(); }} />
+            <Step1
+              shootTypes={readyCatalog.shootTypes}
+              value={draft.shootType}
+              onChange={(v) => {
+                update(
+                  v === draft.shootType
+                    ? { shootType: v }
+                    : { shootType: v, packageId: "", slotStart: "" }
+                );
+                next();
+              }}
+            />
           )}
           {draft.step === 2 && (
-            <Step2 value={draft.packageId} shootType={draft.shootType} onChange={(v) => { update({ packageId: v }); next(); }} onBack={back} />
+            <Step2
+              packages={readyCatalog.packages.filter((p) => p.shootType === draft.shootType)}
+              value={draft.packageId}
+              shootType={draft.shootType}
+              onChange={(v) => {
+                update(v === draft.packageId ? { packageId: v } : { packageId: v, slotStart: "" });
+                next();
+              }}
+              onBack={back}
+            />
           )}
           {draft.step === 3 && (
-            <Step3 value={draft.addonIds} onChange={(v) => update({ addonIds: v })} onNext={next} onBack={back} />
+            <Step3 addons={readyCatalog.addons} value={draft.addonIds} onChange={(v) => update({ addonIds: v })} onNext={next} onBack={back} />
           )}
           {draft.step === 4 && (
-            <Step4 date={draft.date} timeSlot={draft.timeSlot} onChange={(p) => update(p)} onNext={next} onBack={back} />
+            <Step4
+              date={draft.date}
+              slotStart={draft.slotStart}
+              durationHours={pkg?.durationHours ?? 1}
+              onChange={(p) => update(p)}
+              onNext={next}
+              onBack={back}
+            />
           )}
           {draft.step === 5 && (
             <Step5
@@ -259,7 +491,11 @@ export default function BookPage() {
           {draft.step === 7 && (
             <StepReview
               draft={draft}
-              quote={quote}
+              shootTypeName={readyCatalog.shootTypes.find((t) => t.id === draft.shootType)?.name}
+              pkg={pkg}
+              addons={selectedAddons}
+              quoteState={quoteState}
+              onRetryQuote={retryQuote}
               isSubmitting={isSubmitting}
               submitError={submitError}
               onSubmit={handleSubmit}
@@ -271,14 +507,14 @@ export default function BookPage() {
 
         {/* Quote panel — desktop */}
         <div className="hidden lg:block w-72 shrink-0">
-          <QuotePanel draft={draft} quote={quote} />
+          <QuotePanel pkg={pkg} addons={selectedAddons} hasDate={!!quoteParams} quoteState={quoteState} onRetry={retryQuote} />
         </div>
       </div>
 
       {/* Quote panel — mobile (bottom) */}
-      {draft.packageId && draft.step < 7 && (
+      {pkg && draft.step < 7 && (
         <div className="lg:hidden sticky bottom-0 border-t border-white/10 bg-primary/95 backdrop-blur px-4 py-3">
-          <QuotePanelMini quote={quote} />
+          <QuotePanelMini hasDate={!!quoteParams} quoteState={quoteState} onRetry={retryQuote} />
         </div>
       )}
     </div>
@@ -286,10 +522,18 @@ export default function BookPage() {
 }
 
 // ── Step 1: Shoot type ─────────────────────────────────────────────────────
-function Step1({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+function Step1({
+  shootTypes,
+  value,
+  onChange,
+}: {
+  shootTypes: Catalog["shootTypes"];
+  value: string;
+  onChange: (v: string) => void;
+}) {
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      {SHOOT_TYPES.map((t) => (
+      {shootTypes.map((t) => (
         <button
           key={t.id}
           onClick={() => onChange(t.id)}
@@ -308,22 +552,29 @@ function Step1({ value, onChange }: { value: string; onChange: (v: string) => vo
 
 // ── Step 2: Package ────────────────────────────────────────────────────────
 function Step2({
+  packages,
   value,
   shootType,
   onChange,
   onBack,
 }: {
+  packages: Package[];
   value: string;
   shootType: string;
   onChange: (v: string) => void;
   onBack: () => void;
 }) {
-  const packages = PACKAGES.filter((p) => p.shootType === shootType);
-  const isGroupType = shootType === "group_headshots" || shootType === "group_modeling";
+  const isGroupType = shootType === "group_headshots" || shootType === "group_modeling" || packages.some((p) => p.pricePerPerson);
   return (
     <div className="flex flex-col gap-4">
       {isGroupType && (
         <p className="text-sm text-white/50 -mt-4 mb-2">Priced per person — final total depends on group size.</p>
+      )}
+      {packages.length === 0 && (
+        <p className="text-sm text-white/50 border border-white/10 rounded-xl p-6">
+          No packages are available for this session type right now. Go back and pick another, or{" "}
+          <Link href="/contact" className="underline hover:text-white">send me a message</Link>.
+        </p>
       )}
       {packages.map((pkg) => (
         <button
@@ -336,28 +587,33 @@ function Step2({
           <div className="flex-1">
             <div className="flex items-center gap-3">
               <p className={`text-base ${semibold.className}`}>{pkg.name}</p>
-              {"popular" in pkg && pkg.popular && (
+              {pkg.popular && (
                 <span className="text-xs bg-white text-black px-2 py-0.5 rounded-full">Popular</span>
               )}
             </div>
             <p className="text-sm text-white/50 mt-0.5">{pkg.description}</p>
-            <p className="text-xs text-white/30 mt-2">{pkg.photos} edited photos</p>
+            {pkg.photos && <p className="text-xs text-white/30 mt-2">{pkg.photos} edited photos</p>}
           </div>
-          <p className={`text-2xl ${bold.className} shrink-0`}>${pkg.price}</p>
+          <div className="text-right shrink-0">
+            <p className={`text-2xl ${bold.className}`}>{formatMoney(pkg.price)}</p>
+            {pkg.pricePerPerson && <p className="text-xs text-white/40">per person</p>}
+          </div>
         </button>
       ))}
-      <NavRow onBack={onBack} onNext={value ? undefined : undefined} hideNext />
+      <NavRow onBack={onBack} hideNext />
     </div>
   );
 }
 
 // ── Step 3: Add-ons ────────────────────────────────────────────────────────
 function Step3({
+  addons,
   value,
   onChange,
   onNext,
   onBack,
 }: {
+  addons: Addon[];
   value: string[];
   onChange: (v: string[]) => void;
   onNext: () => void;
@@ -369,8 +625,10 @@ function Step3({
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-sm text-white/50 -mt-4 mb-2">Optional — select any that apply</p>
-      {ADDONS.map((addon) => {
+      <p className="text-sm text-white/50 -mt-4 mb-2">
+        {addons.length ? "Optional — select any that apply" : "No add-ons are offered right now."}
+      </p>
+      {addons.map((addon) => {
         const selected = value.includes(addon.id);
         return (
           <button
@@ -393,7 +651,7 @@ function Step3({
                 <p className="text-xs text-white/50 mt-0.5">{addon.detail}</p>
               </div>
             </div>
-            <p className={`text-lg ${semibold.className} shrink-0`}>+${addon.price}</p>
+            <p className={`text-lg ${semibold.className} shrink-0`}>+{formatMoney(addon.price)}</p>
           </button>
         );
       })}
@@ -402,22 +660,72 @@ function Step3({
   );
 }
 
-// ── Step 4: Date & Time ────────────────────────────────────────────────────
+// ── Step 4: Date & Time (live availability) ────────────────────────────────
+type AvailState =
+  | { status: "idle" }
+  | { status: "loading"; date: string }
+  | { status: "error"; date: string; message: string }
+  | { status: "ready"; date: string; slots: AvailabilitySlot[]; loadedAt: number };
+
 function Step4({
   date,
-  timeSlot,
+  slotStart,
+  durationHours,
   onChange,
   onNext,
   onBack,
 }: {
   date: string;
-  timeSlot: string;
+  slotStart: string;
+  durationHours: number;
   onChange: (p: Partial<BookingDraft>) => void;
   onNext: () => void;
   onBack: () => void;
 }) {
-  const slots = generateSlots(date);
-  const canNext = !!date && !!timeSlot;
+  const [avail, setAvail] = useState<AvailState>({ status: "idle" });
+  const [attempt, setAttempt] = useState(0);
+  const dateOk = isValidDateString(date);
+  const datePast = dateOk && date < pacificToday();
+
+  useEffect(() => {
+    if (!dateOk || datePast) {
+      setAvail({ status: "idle" });
+      return;
+    }
+    const ctrl = new AbortController();
+    setAvail({ status: "loading", date });
+    getAvailability(date, date, ctrl.signal)
+      .then((slots) => setAvail({ status: "ready", date, slots, loadedAt: Date.now() }))
+      .catch((err) => {
+        if (ctrl.signal.aborted) return;
+        setAvail({
+          status: "error",
+          date,
+          message: err instanceof Error ? err.message : "Couldn't load availability.",
+        });
+      });
+    return () => ctrl.abort();
+  }, [date, dateOk, datePast, attempt]);
+
+  const options = useMemo(
+    () =>
+      avail.status === "ready" && avail.date === date
+        ? computeStartOptions(avail.slots, durationHours, avail.loadedAt)
+        : [],
+    [avail, date, durationHours]
+  );
+  const ready = avail.status === "ready" && avail.date === date;
+  const selectedMs = slotStart ? new Date(slotStart).getTime() : NaN;
+  const selectedValid = options.some((o) => o.selectable && new Date(o.slot.start).getTime() === selectedMs);
+
+  // Clear a stored slot that is no longer valid for this date/package/availability.
+  useEffect(() => {
+    if (ready && slotStart && !selectedValid) onChange({ slotStart: "" });
+  }, [ready, slotStart, selectedValid, onChange]);
+
+  const hasOpenStart = options.some((o) => o.selectable);
+  const anyFutureAvailable = options.some((o) => o.slot.available && o.reason !== "past");
+  const canNext = ready && !!slotStart && selectedValid;
 
   return (
     <div className="flex flex-col gap-6">
@@ -427,33 +735,87 @@ function Step4({
         <input
           type="date"
           value={date}
-          min={today}
-          onChange={(e) => onChange({ date: e.target.value, timeSlot: "" })}
+          min={pacificToday()}
+          onChange={(e) => onChange({ date: e.target.value, slotStart: "" })}
           className="px-4 py-3 rounded-lg bg-white/5 border border-white/15 text-white focus:outline-none focus:border-white/40 w-full sm:w-auto [color-scheme:dark]"
         />
+        {datePast && <p className="text-red-400 text-xs mt-2">Please choose today or a future date.</p>}
       </div>
 
       {/* Time slots */}
-      {date && (
+      {dateOk && !datePast && (
         <div>
           <label className="block text-sm text-white/70 mb-3">Select a start time</label>
-          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
-            {slots.map((slot) => (
+
+          {avail.status === "loading" && (
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2" aria-busy="true" aria-label="Checking availability">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <div key={i} className="h-10 rounded-lg bg-white/5 animate-pulse" />
+              ))}
+            </div>
+          )}
+
+          {avail.status === "error" && (
+            <div className="border border-red-400/20 rounded-lg p-4 text-sm text-red-400 flex items-center justify-between gap-4">
+              <p>{avail.message}</p>
               <button
-                key={slot.value}
-                onClick={() => onChange({ timeSlot: slot.value })}
-                className={`py-2.5 rounded-lg border text-sm transition-colors ${
-                  timeSlot === slot.value
-                    ? "border-white bg-white/15 font-semibold"
-                    : "border-white/15 hover:border-white/40"
-                }`}
+                onClick={() => setAttempt((n) => n + 1)}
+                className="px-4 py-2 rounded-lg border border-white/20 text-white text-xs hover:bg-white/5 shrink-0"
               >
-                {slot.label}
+                Retry
               </button>
-            ))}
-          </div>
+            </div>
+          )}
+
+          {ready && avail.slots.length === 0 && (
+            <p className="text-sm text-white/50 border border-white/10 rounded-lg p-4">
+              I&apos;m not taking bookings on this day. Please pick another date.
+            </p>
+          )}
+
+          {ready && avail.slots.length > 0 && !hasOpenStart && (
+            <p className="text-sm text-white/50 border border-white/10 rounded-lg p-4">
+              {anyFutureAvailable
+                ? `There isn't an opening long enough for a ${formatDuration(durationHours)} session on this day. Try another date.`
+                : "Every time on this day is booked or already past. Please pick another date."}
+            </p>
+          )}
+
+          {ready && avail.slots.length > 0 && (
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+              {options.map((opt) => {
+                const selected = new Date(opt.slot.start).getTime() === selectedMs && opt.selectable;
+                return (
+                  <button
+                    key={opt.slot.start}
+                    disabled={!opt.selectable}
+                    onClick={() => onChange({ slotStart: opt.slot.start })}
+                    title={
+                      opt.reason === "booked"
+                        ? "Already booked"
+                        : opt.reason === "past"
+                        ? "This time has passed"
+                        : opt.reason === "too_short"
+                        ? "Not enough open time for this package"
+                        : undefined
+                    }
+                    className={`py-2.5 rounded-lg border text-sm transition-colors ${
+                      selected
+                        ? "border-white bg-white/15 font-semibold"
+                        : opt.selectable
+                        ? "border-white/15 hover:border-white/40"
+                        : "border-white/5 text-white/20 line-through cursor-not-allowed"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <p className="text-xs text-white/30 mt-3">
-            All slots are in Pacific Time. Duration is set by your chosen package.
+            All times are in Pacific Time. Duration is set by your chosen package ({formatDuration(durationHours)} session).
           </p>
         </div>
       )}
@@ -574,7 +936,11 @@ function Step6({
 // ── Step 7: Review ─────────────────────────────────────────────────────────
 function StepReview({
   draft,
-  quote,
+  shootTypeName,
+  pkg,
+  addons,
+  quoteState,
+  onRetryQuote,
   isSubmitting,
   submitError,
   onSubmit,
@@ -582,16 +948,19 @@ function StepReview({
   onEdit,
 }: {
   draft: BookingDraft;
-  quote: ReturnType<typeof computeQuote>;
+  shootTypeName?: string;
+  pkg: Package | null;
+  addons: Addon[];
+  quoteState: QuoteState;
+  onRetryQuote: () => void;
   isSubmitting: boolean;
   submitError: string | null;
   onSubmit: () => void;
   onBack: () => void;
   onEdit: (step: number) => void;
 }) {
-  const pkg = PACKAGES.find((p) => p.id === draft.packageId);
-  const selectedAddons = ADDONS.filter((a) => draft.addonIds.includes(a.id));
-  const shootType = SHOOT_TYPES.find((t) => t.id === draft.shootType);
+  const when = pkg && draft.slotStart ? formatPacificRange(draft.slotStart, pkg.durationHours) : "";
+  const quoteLoading = quoteState.status === "loading";
 
   return (
     <div className="flex flex-col gap-6">
@@ -599,10 +968,14 @@ function StepReview({
 
       {/* Summary cards */}
       {[
-        { label: "Session Type", value: shootType?.name, step: 1 },
-        { label: "Package", value: pkg ? `${pkg.name} — $${pkg.price}` : "", step: 2 },
-        { label: "Add-ons", value: selectedAddons.length ? selectedAddons.map((a) => a.name).join(", ") : "None", step: 3 },
-        { label: "Date & Time", value: draft.date ? `${formatDate(draft.date)} at ${draft.timeSlot}` : "", step: 4 },
+        { label: "Session Type", value: shootTypeName, step: 1 },
+        {
+          label: "Package",
+          value: pkg ? `${pkg.name} — ${formatMoney(pkg.price)}${pkg.pricePerPerson ? " per person" : ""}` : "",
+          step: 2,
+        },
+        { label: "Add-ons", value: addons.length ? addons.map((a) => a.name).join(", ") : "None", step: 3 },
+        { label: "Date & Time", value: when, step: 4 },
         {
           label: "Location",
           value:
@@ -629,32 +1002,17 @@ function StepReview({
         </div>
       ))}
 
-      {/* Quote total */}
-      {quote && (
-        <div className="border border-white/20 rounded-xl p-5 bg-white/5">
-          <p className="text-xs text-white/40 tracking-[2px] mb-3">ESTIMATED TOTAL</p>
-          {quote.lineItems.map((li) => (
-            <div key={li.label} className="flex justify-between text-sm mb-1.5">
-              <span className="text-white/70">{li.label}</span>
-              <span>${li.amount}</span>
-            </div>
-          ))}
-          {quote.modifiers.map((m) => (
-            <div key={m.label} className="flex justify-between text-sm mb-1.5 text-amber-400">
-              <span>{m.label}</span>
-              <span>+${m.amount}</span>
-            </div>
-          ))}
-          <div className={`flex justify-between mt-3 pt-3 border-t border-white/10 ${bold.className}`}>
-            <span>Total</span>
-            <span>${quote.total}</span>
-          </div>
+      {/* Quote total — always from the backend */}
+      <div className="border border-white/20 rounded-xl p-5 bg-white/5">
+        <p className="text-xs text-white/40 tracking-[2px] mb-3">ESTIMATED TOTAL</p>
+        <QuoteBreakdown quoteState={quoteState} onRetry={onRetryQuote} totalLabel="Total" />
+        {quoteState.status === "ready" && (
           <p className="text-xs text-white/30 mt-2">
             * Final price confirmed by Rishik. Deposit details sent on confirmation.
-            {quote.isPerPerson && " Group session total depends on number of attendees."}
+            {pkg?.pricePerPerson && " Group session total depends on number of attendees."}
           </p>
-        </div>
-      )}
+        )}
+      </div>
 
       {draft.specialNotes && (
         <div className="text-sm text-white/50 border border-white/10 rounded-xl p-4">
@@ -664,7 +1022,7 @@ function StepReview({
       )}
 
       {submitError && (
-        <p className="text-red-400 text-sm border border-red-400/20 rounded-lg p-3">{submitError}</p>
+        <p role="alert" className="text-red-400 text-sm border border-red-400/20 rounded-lg p-3">{submitError}</p>
       )}
 
       <div className="flex gap-3 mt-2">
@@ -673,9 +1031,9 @@ function StepReview({
         </button>
         <button
           onClick={onSubmit}
-          disabled={isSubmitting}
+          disabled={isSubmitting || quoteLoading || !when}
           className={`flex-1 py-3 rounded-lg text-sm transition-colors ${semibold.className} tracking-[1px] ${
-            isSubmitting ? "bg-white/20 text-white/40" : "bg-white text-black hover:bg-stone-100"
+            isSubmitting || quoteLoading || !when ? "bg-white/20 text-white/40" : "bg-white text-black hover:bg-stone-100"
           }`}
         >
           {isSubmitting ? "Submitting..." : "Submit Booking Request"}
@@ -743,52 +1101,156 @@ function inputCls(hasError: boolean) {
 }
 
 // ── Quote panel ────────────────────────────────────────────────────────────
-function QuotePanel({ draft, quote }: { draft: BookingDraft; quote: ReturnType<typeof computeQuote> }) {
-  const pkg = PACKAGES.find((p) => p.id === draft.packageId);
+function signedMoney(amount: number | string) {
+  const n = toNumber(amount);
+  return `${n > 0 ? "+" : n < 0 ? "-" : ""}${formatMoney(Math.abs(n))}`;
+}
 
+/** Backend quote: line items, modifiers, subtotal and total. Handles loading / error / retry. */
+function QuoteBreakdown({
+  quoteState,
+  onRetry,
+  totalLabel,
+}: {
+  quoteState: QuoteState;
+  onRetry: () => void;
+  totalLabel: string;
+}) {
+  if (quoteState.status === "loading") {
+    return (
+      <div className="flex flex-col gap-2.5" aria-busy="true" aria-label="Calculating your quote">
+        <div className="h-4 rounded bg-white/5 animate-pulse" />
+        <div className="h-4 rounded bg-white/5 animate-pulse w-2/3" />
+        <p className="text-xs text-white/40 mt-1">Calculating your quote…</p>
+      </div>
+    );
+  }
+  if (quoteState.status === "error") {
+    return (
+      <div className="text-sm">
+        <p className="text-red-400">{quoteState.message}</p>
+        <button
+          onClick={onRetry}
+          className="mt-3 px-4 py-2 rounded-lg border border-white/20 text-xs hover:bg-white/5 transition-colors"
+        >
+          Retry quote
+        </button>
+      </div>
+    );
+  }
+  if (quoteState.status !== "ready") return null;
+
+  const { quote } = quoteState;
+  return (
+    <>
+      <div className="flex flex-col gap-2.5 text-sm">
+        {quote.line_items.map((li, i) => (
+          <div key={`${li.label}-${i}`} className="flex justify-between">
+            <span className="text-white/60">{li.label}</span>
+            <span>{formatMoney(li.amount)}</span>
+          </div>
+        ))}
+        {quote.modifiers.map((m, i) => (
+          <div key={`${m.label}-${i}`} className="flex justify-between text-amber-400">
+            <span>{m.label}</span>
+            <span>{signedMoney(m.amount)}</span>
+          </div>
+        ))}
+        {quote.modifiers.length > 0 && (
+          <div className="flex justify-between text-white/40 text-xs">
+            <span>Subtotal</span>
+            <span>{formatMoney(quote.subtotal)}</span>
+          </div>
+        )}
+      </div>
+      <div className={`flex justify-between mt-4 pt-4 border-t border-white/10 ${bold.className}`}>
+        <span>{totalLabel}</span>
+        <span>{formatMoney(quote.total)}</span>
+      </div>
+    </>
+  );
+}
+
+function QuotePanel({
+  pkg,
+  addons,
+  hasDate,
+  quoteState,
+  onRetry,
+}: {
+  pkg: Package | null;
+  addons: Addon[];
+  hasDate: boolean;
+  quoteState: QuoteState;
+  onRetry: () => void;
+}) {
   return (
     <div className="border border-white/10 rounded-xl p-6 bg-white/3 sticky top-24">
       <p className={`text-xs tracking-[3px] text-white/40 mb-5 ${mono.className}`}>YOUR QUOTE</p>
 
       {!pkg ? (
         <p className="text-sm text-white/30">Select a package to see pricing</p>
-      ) : (
+      ) : !hasDate ? (
         <>
           <div className="flex flex-col gap-2.5 text-sm">
-            {quote?.lineItems.map((li) => (
-              <div key={li.label} className="flex justify-between">
-                <span className="text-white/60">{li.label}</span>
-                <span>${li.amount}</span>
-              </div>
-            ))}
-            {quote?.modifiers.map((m) => (
-              <div key={m.label} className="flex justify-between text-amber-400">
-                <span>{m.label}</span>
-                <span>+${m.amount}</span>
+            <div className="flex justify-between">
+              <span className="text-white/60">{pkg.name}{pkg.pricePerPerson ? " (per person)" : ""}</span>
+              <span>{formatMoney(pkg.price)}</span>
+            </div>
+            {addons.map((a) => (
+              <div key={a.id} className="flex justify-between">
+                <span className="text-white/60">{a.name}</span>
+                <span>+{formatMoney(a.price)}</span>
               </div>
             ))}
           </div>
-
-          <div className={`flex justify-between mt-4 pt-4 border-t border-white/10 ${bold.className}`}>
-            <span>Estimated Total</span>
-            <span>${quote?.total ?? 0}</span>
-          </div>
-          <p className="text-xs text-white/30 mt-2">
-            Confirmed by Rishik after submission.
-            {quote?.isPerPerson && " Group total depends on attendees."}
+          <p className="text-xs text-white/40 mt-4 pt-4 border-t border-white/10">
+            Select a date for your final quote. Listed prices are catalog prices; weekend rates may apply.
           </p>
+          {pkg.pricePerPerson && <p className="text-xs text-white/30 mt-2">Group total depends on attendees.</p>}
+        </>
+      ) : (
+        <>
+          <QuoteBreakdown quoteState={quoteState} onRetry={onRetry} totalLabel="Estimated Total" />
+          {quoteState.status === "ready" && (
+            <p className="text-xs text-white/30 mt-2">
+              Confirmed by Rishik after submission.
+              {pkg.pricePerPerson && " Group total depends on attendees."}
+            </p>
+          )}
         </>
       )}
     </div>
   );
 }
 
-function QuotePanelMini({ quote }: { quote: ReturnType<typeof computeQuote> }) {
-  if (!quote) return null;
-  return (
-    <div className="flex items-center justify-between">
-      <p className="text-xs text-white/40 tracking-[2px]">ESTIMATED TOTAL</p>
-      <p className={`text-lg ${bold.className}`}>${quote.total}</p>
-    </div>
-  );
+function QuotePanelMini({
+  hasDate,
+  quoteState,
+  onRetry,
+}: {
+  hasDate: boolean;
+  quoteState: QuoteState;
+  onRetry: () => void;
+}) {
+  if (!hasDate) {
+    return <p className="text-xs text-white/40 tracking-[1px]">Select a date for your final quote</p>;
+  }
+  if (quoteState.status === "ready") {
+    return (
+      <div className="flex items-center justify-between">
+        <p className="text-xs text-white/40 tracking-[2px]">ESTIMATED TOTAL</p>
+        <p className={`text-lg ${bold.className}`}>{formatMoney(quoteState.quote.total)}</p>
+      </div>
+    );
+  }
+  if (quoteState.status === "error") {
+    return (
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-red-400">Quote unavailable</p>
+        <button onClick={onRetry} className="text-xs underline text-white/70">Retry</button>
+      </div>
+    );
+  }
+  return <p className="text-xs text-white/40 tracking-[2px]">Calculating your quote…</p>;
 }

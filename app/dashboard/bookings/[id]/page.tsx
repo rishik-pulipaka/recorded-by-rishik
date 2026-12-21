@@ -5,6 +5,8 @@ import { useParams } from "next/navigation";
 import { useAuth } from "@clerk/nextjs";
 import Link from "next/link";
 import { Montserrat } from "next/font/google";
+import { getDeliverableDownload, openDownloadUrl, type Deliverable } from "@/lib/api";
+import { formatMoney } from "@/lib/pricing";
 
 const mono = Montserrat({ subsets: ["latin"], weight: "400" });
 const semibold = Montserrat({ subsets: ["latin"], weight: "600" });
@@ -35,12 +37,12 @@ type BookingDetail = {
   end_time: string;
   location: string;
   status: string;
-  quote_total: number;
-  deposit_amount: number;
+  quote_total: number | string;
+  deposit_amount: number | string;
   special_notes: string | null;
   addons: { name: string; price: number }[];
   messages: { id: string; sender_name: string; body: string; created_at: string; is_admin: boolean }[];
-  deliverable: { gallery_url: string; notes: string | null } | null;
+  deliverable: Deliverable | null;
 };
 
 function timeAgo(iso: string) {
@@ -73,6 +75,10 @@ export default function ClientBookingDetailPage() {
   const [rescheduleNote, setRescheduleNote] = useState("");
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [rescheduleSent, setRescheduleSent] = useState(false);
+  const [download, setDownload] = useState<{ loading: boolean; error: string | null }>({
+    loading: false,
+    error: null,
+  });
 
   const API = (process.env.NEXT_PUBLIC_API_URL ?? "").replace(/\/$/, "");
 
@@ -108,6 +114,20 @@ export default function ClientBookingDetailPage() {
       }
     } catch {}
     setSendingMsg(false);
+  };
+
+  const downloadFile = async () => {
+    setDownload({ loading: true, error: null });
+    try {
+      const res = await getDeliverableDownload(await getToken(), id, "client");
+      openDownloadUrl(res.download_url);
+      setDownload({ loading: false, error: null });
+    } catch (err) {
+      setDownload({
+        loading: false,
+        error: err instanceof Error ? err.message : "Couldn't prepare your download. Please try again.",
+      });
+    }
   };
 
   const sendReschedule = async () => {
@@ -171,7 +191,7 @@ export default function ClientBookingDetailPage() {
             {STATUS_DESCRIPTION[booking.status] ?? ""}
           </p>
         </div>
-        <p className={`text-sm shrink-0 ${semibold.className}`}>${booking.quote_total}</p>
+        <p className={`text-sm shrink-0 ${semibold.className}`}>{formatMoney(booking.quote_total)}</p>
       </div>
 
       {/* Shoot details */}
@@ -189,7 +209,7 @@ export default function ClientBookingDetailPage() {
           {booking.addons.length > 0 && (
             <div className="sm:col-span-2">
               <p className="text-white/40 text-xs mb-0.5">Add-ons</p>
-              <p>{booking.addons.map((a) => `${a.name} (+$${a.price})`).join(", ")}</p>
+              <p>{booking.addons.map((a) => `${a.name} (+${formatMoney(a.price)})`).join(", ")}</p>
             </div>
           )}
           {booking.special_notes && (
@@ -201,18 +221,38 @@ export default function ClientBookingDetailPage() {
         </div>
       </div>
 
-      {/* Gallery (deliverable) */}
-      {booking.deliverable && (
+      {/* Deliverables: gallery link and/or secure file download */}
+      {booking.deliverable && (booking.deliverable.gallery_url || booking.deliverable.has_s3_download) && (
         <div className="border border-green-400/25 bg-green-400/5 rounded-xl p-5">
-          <p className="text-xs tracking-[4px] text-green-400/70 mb-3">YOUR GALLERY IS READY</p>
-          <a
-            href={booking.deliverable.gallery_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-green-400/10 border border-green-400/20 text-green-400 text-sm hover:bg-green-400/20 transition-colors"
-          >
-            View your photos →
-          </a>
+          <p className="text-xs tracking-[4px] text-green-400/70 mb-3">
+            {booking.deliverable.gallery_url ? "YOUR GALLERY IS READY" : "YOUR PHOTOS ARE READY"}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            {booking.deliverable.gallery_url && (
+              <a
+                href={booking.deliverable.gallery_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-green-400/10 border border-green-400/20 text-green-400 text-sm hover:bg-green-400/20 transition-colors"
+              >
+                View your photos →
+              </a>
+            )}
+            {booking.deliverable.has_s3_download && (
+              <button
+                onClick={downloadFile}
+                disabled={download.loading}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-green-400/10 border border-green-400/20 text-green-400 text-sm hover:bg-green-400/20 transition-colors disabled:opacity-50"
+              >
+                {download.loading
+                  ? "Preparing download…"
+                  : `Download${booking.deliverable.original_filename ? ` ${booking.deliverable.original_filename}` : ""} →`}
+              </button>
+            )}
+          </div>
+          {download.error && (
+            <p role="alert" className="text-xs text-red-400 mt-3">{download.error}</p>
+          )}
           {booking.deliverable.notes && (
             <p className="text-xs text-white/50 mt-3">{booking.deliverable.notes}</p>
           )}

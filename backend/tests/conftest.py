@@ -17,15 +17,16 @@ import pytest
 from fastapi import HTTPException, status
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
-from sqlmodel import SQLModel, Session, create_engine
+from sqlmodel import SQLModel, Session, create_engine, select
 
 from app.main import app
 from app.db import get_session
 from app.auth import get_current_user, get_admin_user
 from app.models.user import User
-from app.seed import SEED_RULES
+from app.seed import seed_pricing
 from app.models.pricing import PricingRule
 from app.services import cache
+from app.services.calendar import CalendarService
 
 
 @pytest.fixture()
@@ -94,13 +95,105 @@ def client(session, auth_state):
 
 @pytest.fixture()
 def pricing(session):
-    """Seed the production pricing rules; returns them keyed by name."""
-    rules = {}
-    for data in SEED_RULES:
-        rule = PricingRule(**data)
-        session.add(rule)
-        rules[data["name"]] = rule
-    session.commit()
-    for rule in rules.values():
-        session.refresh(rule)
-    return rules
+    """Seed the production pricing catalog; returns the rules keyed by slug."""
+    seed_pricing(session)
+    return {r.slug: r for r in session.exec(select(PricingRule)).all() if r.slug}
+
+
+@pytest.fixture()
+def booking_payload():
+    """Factory for POST /bookings bodies (Friday 2026-11-20 10:00 Pacific by default)."""
+
+    def make(**overrides):
+        payload = {
+            "shoot_type": "headshots",
+            "package_id": "headshot-basic",
+            "addon_ids": [],
+            "start_time": "2026-11-20T10:00:00",
+            "end_time": "2026-11-20T10:30:00",
+            "location": "Riverside",
+            "name": "New Client",
+            "email": "new@example.com",
+            "phone": "555-0100",
+        }
+        payload.update(overrides)
+        return payload
+
+    return make
+
+
+@pytest.fixture()
+def db_booking(session, users):
+    """Factory inserting a Booking directly (times are naive UTC)."""
+    from datetime import datetime
+    from app.models.booking import Booking, BookingStatus
+
+    def make(start, end, status=BookingStatus.pending_confirmation, owner="client", **kw):
+        b = Booking(
+            client_id=users[owner].id,
+            shoot_type="headshots",
+            package_id="headshot-basic",
+            start_time=start if isinstance(start, datetime) else datetime.fromisoformat(start),
+            end_time=end if isinstance(end, datetime) else datetime.fromisoformat(end),
+            location="Riverside",
+            status=status,
+            **kw,
+        )
+        session.add(b)
+        session.commit()
+        session.refresh(b)
+        return b
+
+    return make
+
+
+@pytest.fixture()
+def as_admin(auth_state, users):
+    auth_state["user"] = users["admin"]
+    return users["admin"]
+
+
+class FakeGoogle:
+    """Minimal stand-in for the Google Calendar API client."""
+
+    def __init__(self, busy=None, fail=False):
+        self.busy, self.fail = busy or [], fail
+        self.inserted, self.deleted = [], []
+
+    def freebusy(self):
+        outer = self
+
+        class Q:
+            def query(self, body):
+                class E:
+                    def execute(self_inner):
+                        if outer.fail:
+                            raise RuntimeError("google down")
+                        return {"calendars": {"primary": {"busy": outer.busy}}}
+                return E()
+        return Q()
+
+    def events(self):
+        outer = self
+
+        class Ev:
+            def insert(self, calendarId, body):
+                class E:
+                    def execute(self_inner):
+                        outer.inserted.append(body)
+                        return {"id": f"evt-{len(outer.inserted)}"}
+                return E()
+
+            def delete(self, calendarId, eventId):
+                class E:
+                    def execute(self_inner):
+                        outer.deleted.append(eventId)
+                return E()
+        return Ev()
+
+
+@pytest.fixture()
+def google(monkeypatch):
+    fake = FakeGoogle()
+    monkeypatch.setattr(CalendarService, "_get_service", lambda self: fake)
+    return fake

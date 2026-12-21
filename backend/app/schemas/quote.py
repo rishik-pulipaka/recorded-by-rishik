@@ -13,8 +13,9 @@ class QuoteLineItem(BaseModel):
 class QuoteRequest(BaseModel):
     session_id: str
     shoot_type: str
-    package_id: uuid.UUID
-    addon_ids: list[uuid.UUID] = []
+    # Pricing rule UUID or slug (e.g. "headshot-basic")
+    package_id: uuid.UUID | str
+    addon_ids: list[uuid.UUID | str] = []
     date: date
     location: str
     # Optional: used to associate quote with a logged-in user
@@ -23,6 +24,8 @@ class QuoteRequest(BaseModel):
 
 class QuoteResponse(BaseModel):
     id: uuid.UUID
+    package_id: uuid.UUID
+    addon_ids: list[uuid.UUID] = []
     line_items: list[QuoteLineItem]
     modifiers: list[QuoteLineItem]
     subtotal: Decimal

@@ -1,208 +1,144 @@
-// Local pricing constants — mirrors seed data in backend/app/seed.py
-// Used for optimistic quote computation before the backend responds.
+// Pricing catalog types + mapping helpers.
+//
+// The database (GET /api/v1/pricing) is the only source of pricing truth.
+// Nothing in this file contains prices; it only maps API pricing rules into
+// view models the booking flow and services page render. Quotes are always
+// computed by the backend (POST /api/v1/quotes).
 
-export const SHOOT_TYPES = [
-  {
-    id: "headshots",
-    name: "Headshots",
-    description: "Professional headshots for LinkedIn, acting portfolios & directories",
-    emoji: "💼",
-  },
-  {
-    id: "group_headshots",
-    name: "Group Headshots",
-    description: "Team & organization headshot sessions — priced per person",
-    emoji: "👥",
-  },
-  {
-    id: "modeling",
-    name: "Modeling",
-    description: "Individual modeling & portfolio sessions",
-    emoji: "✨",
-  },
-  {
-    id: "group_modeling",
-    name: "Group Modeling",
-    description: "Group modeling sessions — priced per person",
-    emoji: "🌟",
-  },
-] as const;
+export type RuleType = "shoot_type" | "package" | "addon" | "modifier";
 
-export const PACKAGES = [
-  // ── Headshots ────────────────────────────────────────────────────────────
-  {
-    id: "headshot-basic",
-    shootType: "headshots",
-    name: "Basic",
-    price: 65,
-    photos: "3",
-    description: "Quick professional update",
-    durationHours: 0.5,
-  },
-  {
-    id: "headshot-standard",
-    shootType: "headshots",
-    name: "Standard",
-    price: 100,
-    photos: "5",
-    description: "Covers all the bases — the most popular choice",
-    durationHours: 0.75,
-    popular: true,
-  },
-  {
-    id: "headshot-pro",
-    shootType: "headshots",
-    name: "Pro",
-    price: 175,
-    photos: "10",
-    description: "Full coverage with multiple looks",
-    durationHours: 1,
-  },
-  // ── Group Headshots ───────────────────────────────────────────────────────
-  {
-    id: "group-headshot-sm",
-    shootType: "group_headshots",
-    name: "Small Group (2–4)",
-    price: 55,
-    photos: "3 per person",
-    pricePerPerson: true,
-    description: "$55 per person — 3 photos each",
-    durationHours: 1,
-  },
-  {
-    id: "group-headshot-md",
-    shootType: "group_headshots",
-    name: "Medium Group (5–9)",
-    price: 45,
-    photos: "3 per person",
-    pricePerPerson: true,
-    description: "$45 per person — 3 photos each",
-    durationHours: 1.5,
-  },
-  {
-    id: "group-headshot-lg",
-    shootType: "group_headshots",
-    name: "Large Group (10+)",
-    price: 40,
-    photos: "3 per person",
-    pricePerPerson: true,
-    description: "$40 per person — 3 photos each",
-    durationHours: 2,
-  },
-  // ── Modeling ─────────────────────────────────────────────────────────────
-  {
-    id: "modeling-basic",
-    shootType: "modeling",
-    name: "Basic",
-    price: 85,
-    photos: "6",
-    description: "Essential portfolio starter",
-    durationHours: 1,
-  },
-  {
-    id: "modeling-standard",
-    shootType: "modeling",
-    name: "Standard",
-    price: 130,
-    photos: "10–12",
-    description: "Strong portfolio coverage",
-    durationHours: 1.5,
-  },
-  {
-    id: "modeling-pro",
-    shootType: "modeling",
-    name: "Pro",
-    price: 200,
-    photos: "15–18",
-    description: "Full portfolio build with multiple looks",
-    durationHours: 2,
-  },
-  // ── Group Modeling ────────────────────────────────────────────────────────
-  {
-    id: "group-modeling-sm",
-    shootType: "group_modeling",
-    name: "Small Group (2–4)",
-    price: 70,
-    photos: "6 per person",
-    pricePerPerson: true,
-    description: "$70 per person — 6 photos each",
-    durationHours: 1.5,
-  },
-  {
-    id: "group-modeling-md",
-    shootType: "group_modeling",
-    name: "Medium Group (5–9)",
-    price: 60,
-    photos: "6 per person",
-    pricePerPerson: true,
-    description: "$60 per person — 6 photos each",
-    durationHours: 2,
-  },
-  {
-    id: "group-modeling-lg",
-    shootType: "group_modeling",
-    name: "Large Group (10+)",
-    price: 55,
-    photos: "6 per person",
-    pricePerPerson: true,
-    description: "$55 per person — 6 photos each",
-    durationHours: 2.5,
-  },
-] as const;
-
-export const ADDONS = [
-  {
-    id: "extra-edits",
-    name: "Extra Edits",
-    detail: "+5 fully edited photos",
-    price: 25,
-  },
-  {
-    id: "rush",
-    name: "Rush Delivery",
-    detail: "Receive photos in 48 hours",
-    price: 50,
-  },
-  {
-    id: "second-location",
-    name: "Second Location",
-    detail: "Shoot at two different spots",
-    price: 40,
-  },
-] as const;
-
-export interface QuoteLineItem {
-  label: string;
-  amount: number;
+/** A pricing rule exactly as the API returns it. Decimals may arrive as strings. */
+export interface PricingRule {
+  id: string;
+  rule_type: RuleType;
+  slug: string | null;
+  name: string;
+  description: string | null;
+  base_price: number | string;
+  unit: string;
+  active: boolean;
+  sort_order: number;
+  meta: Record<string, unknown> | null;
 }
 
-export interface QuoteResult {
-  lineItems: QuoteLineItem[];
-  modifiers: QuoteLineItem[];
-  subtotal: number;
-  total: number;
-  isPerPerson: boolean;
+export interface ShootType {
+  /** Slug, e.g. "headshots". Used as the shoot_type value sent to the API. */
+  id: string;
+  ruleId: string;
+  name: string;
+  description: string;
+  emoji: string;
 }
 
-export function computeQuote(
-  packageId: string,
-  addonIds: string[]
-): QuoteResult | null {
-  const pkg = PACKAGES.find((p) => p.id === packageId);
-  if (!pkg) return null;
+export interface Package {
+  /** Slug, e.g. "headshot-basic". Sent to the API as package_id. */
+  id: string;
+  ruleId: string;
+  shootType: string;
+  name: string;
+  description: string;
+  /** Catalog price for display only; never used to compute a quote. */
+  price: number;
+  photos: string;
+  durationHours: number;
+  pricePerPerson: boolean;
+  popular: boolean;
+}
 
-  const isPerPerson = "pricePerPerson" in pkg && pkg.pricePerPerson === true;
-  const label = pkg.name + (isPerPerson ? " (per person)" : "");
-  const lineItems: QuoteLineItem[] = [{ label, amount: pkg.price }];
+export interface Addon {
+  /** Slug, e.g. "rush". Sent to the API as an addon_ids entry. */
+  id: string;
+  ruleId: string;
+  name: string;
+  detail: string;
+  /** Catalog price for display only; never used to compute a quote. */
+  price: number;
+}
 
-  for (const id of addonIds) {
-    const addon = ADDONS.find((a) => a.id === id);
-    if (addon) lineItems.push({ label: addon.name, amount: addon.price });
-  }
+export interface Catalog {
+  shootTypes: ShootType[];
+  packages: Package[];
+  addons: Addon[];
+}
 
-  const subtotal = lineItems.reduce((s, i) => s + i.amount, 0);
-  const modifiers: QuoteLineItem[] = [];
-  const total = subtotal;
+export const NEUTRAL_EMOJI = "📷";
+const DEFAULT_DURATION_HOURS = 1;
 
-  return { lineItems, modifiers, subtotal, total, isPerPerson };
+/** Decimal-safe conversion: the API sends Decimals as strings or numbers. */
+export function toNumber(value: number | string | null | undefined): number {
+  if (value === null || value === undefined || value === "") return 0;
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Format an amount for display: whole dollars when exact, otherwise cents. */
+export function formatMoney(value: number | string | null | undefined): string {
+  const n = toNumber(value);
+  const isWhole = Math.abs(n - Math.round(n)) < 0.005;
+  return `$${n.toLocaleString("en-US", {
+    minimumFractionDigits: isWhole ? 0 : 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+export function isEmptyCatalog(catalog: Catalog | null | undefined): boolean {
+  return !catalog || catalog.shootTypes.length === 0 || catalog.packages.length === 0;
+}
+
+function metaString(meta: PricingRule["meta"], key: string): string | undefined {
+  const v = meta?.[key];
+  if (typeof v === "string" && v.trim()) return v;
+  if (typeof v === "number") return String(v);
+  return undefined;
+}
+
+function bySortOrder(a: PricingRule, b: PricingRule): number {
+  return a.sort_order - b.sort_order || a.name.localeCompare(b.name);
+}
+
+/** Map API pricing rules into catalog view models (active rules with a slug only). */
+export function buildCatalog(rules: PricingRule[]): Catalog {
+  const usable = rules.filter((r) => r.active && r.slug).sort(bySortOrder);
+
+  const shootTypes: ShootType[] = usable
+    .filter((r) => r.rule_type === "shoot_type")
+    .map((r) => ({
+      id: r.slug as string,
+      ruleId: r.id,
+      name: r.name,
+      description: r.description ?? "",
+      emoji: metaString(r.meta, "emoji") ?? NEUTRAL_EMOJI,
+    }));
+
+  const packages: Package[] = usable
+    .filter((r) => r.rule_type === "package")
+    .map((r) => {
+      const hours = toNumber(r.meta?.duration_hours as number | string | undefined);
+      return {
+        id: r.slug as string,
+        ruleId: r.id,
+        shootType: metaString(r.meta, "shoot_type") ?? "",
+        name: r.name,
+        description: r.description ?? "",
+        price: toNumber(r.base_price),
+        photos: metaString(r.meta, "photos") ?? "",
+        durationHours: hours > 0 ? hours : DEFAULT_DURATION_HOURS,
+        pricePerPerson: r.meta?.price_per_person === true || r.unit === "per_person",
+        popular: r.meta?.popular === true,
+      };
+    })
+    // A package must belong to a shoot type that is actually in the catalog.
+    .filter((p) => shootTypes.some((t) => t.id === p.shootType));
+
+  const addons: Addon[] = usable
+    .filter((r) => r.rule_type === "addon")
+    .map((r) => ({
+      id: r.slug as string,
+      ruleId: r.id,
+      name: r.name,
+      detail: metaString(r.meta, "detail") ?? r.description ?? "",
+      price: toNumber(r.base_price),
+    }));
+
+  return { shootTypes, packages, addons };
 }

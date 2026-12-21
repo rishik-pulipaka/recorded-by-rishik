@@ -10,6 +10,10 @@ engine = create_engine(
 
 def create_db_and_tables() -> None:
     SQLModel.metadata.create_all(engine)
+    # DB-level append-only guard for the audit log (idempotent).
+    from app.db_triggers import ensure_booking_event_triggers
+
+    ensure_booking_event_triggers(engine)
 
 
 def get_session():
