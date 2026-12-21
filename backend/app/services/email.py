@@ -6,7 +6,7 @@ Swap for React Email templates in Phase 6 polish pass.
 
 from typing import Any
 import resend
-from app.config import settings
+from app.config import settings, frontend_origin
 
 
 def _client() -> None:
@@ -106,7 +106,7 @@ class EmailService:
             html=f"""
             <h2>Your photos are ready, {client.name}!</h2>
             <p>Your edited photos from your {booking.shoot_type} session are now available:</p>
-            <p><a href="{deliverable.gallery_url}" style="
+            <p><a href="{deliverable.gallery_url or f'{frontend_origin()}/dashboard/bookings/{booking.id}'}" style="
                 background:#3D3D3D;color:white;padding:12px 24px;
                 text-decoration:none;border-radius:6px;display:inline-block;
             ">View Your Gallery</a></p>

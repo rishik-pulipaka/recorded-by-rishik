@@ -1,54 +1,173 @@
-"""Seed initial pricing rules into the database.
+"""Seed the pricing catalog into the database (idempotent upsert by slug).
 
-Run once after the first migration:
+Run after the schema is in place (first deploy and whenever the catalog
+changes):
   cd backend && python -m app.seed
+
+The catalog mirrors the product the site sells: 4 shoot types, 12 packages,
+3 add-ons and a weekend modifier. Re-running is safe:
+  * rules are matched by slug; missing ones are created
+  * an existing rule's base_price is NEVER overwritten (admin edits win);
+    name/description/unit/sort_order/active/meta are refreshed from the seed
+  * the generic pre-catalog seed rules (no slug: "30 Minutes", "1 Hour",
+    "Print Package", ...) are deactivated so the public pricing list shows a
+    single catalog. Only exact known legacy name+type pairs are touched.
 """
 
+from datetime import datetime, timezone
 from decimal import Decimal
 from sqlmodel import Session, select
 from app.db import engine, create_db_and_tables
 from app.models.pricing import PricingRule, RuleType
 
 
+def _shoot(slug: str, name: str, description: str, emoji: str, sort: int) -> dict:
+    return {
+        "rule_type": RuleType.shoot_type, "slug": slug, "name": name, "description": description,
+        "base_price": Decimal("0"), "unit": "flat", "sort_order": sort, "meta": {"emoji": emoji},
+    }
+
+
+def _package(
+    slug: str, shoot_type: str, name: str, price: int, photos: str, description: str,
+    duration_hours: float, sort: int, per_person: bool = False, popular: bool = False,
+) -> dict:
+    meta: dict = {
+        "shoot_type": shoot_type,
+        "photos": photos,
+        "duration_hours": duration_hours,
+        "price_per_person": per_person,
+    }
+    if popular:
+        meta["popular"] = True
+    return {
+        "rule_type": RuleType.package, "slug": slug, "name": name, "description": description,
+        "base_price": Decimal(price), "unit": "per_person" if per_person else "flat",
+        "sort_order": sort, "meta": meta,
+    }
+
+
+def _addon(slug: str, name: str, detail: str, price: int, sort: int) -> dict:
+    return {
+        "rule_type": RuleType.addon, "slug": slug, "name": name, "description": detail,
+        "base_price": Decimal(price), "unit": "flat", "sort_order": sort, "meta": {"detail": detail},
+    }
+
+
 SEED_RULES: list[dict] = [
     # ── Shoot types ───────────────────────────────────────────────────────────
-    {"rule_type": RuleType.shoot_type, "name": "Portraits", "description": "Individual & group portrait sessions", "base_price": Decimal("0"), "unit": "flat", "sort_order": 1},
-    {"rule_type": RuleType.shoot_type, "name": "Events", "description": "Birthdays, corporate, social events", "base_price": Decimal("0"), "unit": "flat", "sort_order": 2},
-    {"rule_type": RuleType.shoot_type, "name": "Headshots", "description": "Professional headshots for LinkedIn, resumes", "base_price": Decimal("0"), "unit": "flat", "sort_order": 3},
-    {"rule_type": RuleType.shoot_type, "name": "Products", "description": "Product & commercial photography", "base_price": Decimal("0"), "unit": "flat", "sort_order": 4},
-    {"rule_type": RuleType.shoot_type, "name": "Real Estate", "description": "Interior & exterior property photography", "base_price": Decimal("0"), "unit": "flat", "sort_order": 5},
+    _shoot("headshots", "Headshots", "Professional headshots for LinkedIn, acting portfolios & directories", "💼", 1),
+    _shoot("group_headshots", "Group Headshots", "Team & organization headshot sessions — priced per person", "👥", 2),
+    _shoot("modeling", "Modeling", "Individual modeling & portfolio sessions", "✨", 3),
+    _shoot("group_modeling", "Group Modeling", "Group modeling sessions — priced per person", "🌟", 4),
 
     # ── Packages ──────────────────────────────────────────────────────────────
-    {"rule_type": RuleType.package, "name": "30 Minutes", "description": "Quick session — 3–5 edited photos", "base_price": Decimal("65"), "unit": "flat", "sort_order": 1, "meta": {"duration_hours": 0.5}},
-    {"rule_type": RuleType.package, "name": "1 Hour", "description": "Standard session — 8–12 edited photos", "base_price": Decimal("100"), "unit": "flat", "sort_order": 2, "meta": {"duration_hours": 1}},
-    {"rule_type": RuleType.package, "name": "2 Hours", "description": "Extended session — 15–20 edited photos", "base_price": Decimal("175"), "unit": "flat", "sort_order": 3, "meta": {"duration_hours": 2}},
-    {"rule_type": RuleType.package, "name": "Half Day (4 hrs)", "description": "Deep coverage — 30–40 edited photos", "base_price": Decimal("300"), "unit": "flat", "sort_order": 4, "meta": {"duration_hours": 4}},
-    {"rule_type": RuleType.package, "name": "Full Day (8 hrs)", "description": "Complete day coverage — 60+ edited photos", "base_price": Decimal("500"), "unit": "flat", "sort_order": 5, "meta": {"duration_hours": 8}},
+    _package("headshot-basic", "headshots", "Basic", 65, "3", "Quick professional update", 0.5, 1),
+    _package("headshot-standard", "headshots", "Standard", 100, "5", "Covers all the bases — the most popular choice", 0.75, 2, popular=True),
+    _package("headshot-pro", "headshots", "Pro", 175, "10", "Full coverage with multiple looks", 1, 3),
+    _package("group-headshot-sm", "group_headshots", "Small Group (2–4)", 55, "3 per person", "$55 per person — 3 photos each", 1, 4, per_person=True),
+    _package("group-headshot-md", "group_headshots", "Medium Group (5–9)", 45, "3 per person", "$45 per person — 3 photos each", 1.5, 5, per_person=True),
+    _package("group-headshot-lg", "group_headshots", "Large Group (10+)", 40, "3 per person", "$40 per person — 3 photos each", 2, 6, per_person=True),
+    _package("modeling-basic", "modeling", "Basic", 85, "6", "Essential portfolio starter", 1, 7),
+    _package("modeling-standard", "modeling", "Standard", 130, "10–12", "Strong portfolio coverage", 1.5, 8),
+    _package("modeling-pro", "modeling", "Pro", 200, "15–18", "Full portfolio build with multiple looks", 2, 9),
+    _package("group-modeling-sm", "group_modeling", "Small Group (2–4)", 70, "6 per person", "$70 per person — 6 photos each", 1.5, 10, per_person=True),
+    _package("group-modeling-md", "group_modeling", "Medium Group (5–9)", 60, "6 per person", "$60 per person — 6 photos each", 2, 11, per_person=True),
+    _package("group-modeling-lg", "group_modeling", "Large Group (10+)", 55, "6 per person", "$55 per person — 6 photos each", 2.5, 12, per_person=True),
 
     # ── Add-ons ───────────────────────────────────────────────────────────────
-    {"rule_type": RuleType.addon, "name": "Extra Edits (+5 photos)", "description": "5 additional fully edited photos", "base_price": Decimal("25"), "unit": "flat", "sort_order": 1},
-    {"rule_type": RuleType.addon, "name": "Rush Delivery (48h)", "description": "Receive your photos in 48 hours", "base_price": Decimal("50"), "unit": "flat", "sort_order": 2},
-    {"rule_type": RuleType.addon, "name": "Second Location", "description": "Add a second shooting location", "base_price": Decimal("40"), "unit": "flat", "sort_order": 3},
-    {"rule_type": RuleType.addon, "name": "Print Package", "description": "Set of 4×6 prints (20 photos)", "base_price": Decimal("75"), "unit": "flat", "sort_order": 4},
+    _addon("extra-edits", "Extra Edits", "+5 fully edited photos", 25, 1),
+    _addon("rush", "Rush Delivery", "Receive photos in 48 hours", 50, 2),
+    _addon("second-location", "Second Location", "Shoot at two different spots", 40, 3),
 
     # ── Modifiers ─────────────────────────────────────────────────────────────
-    {"rule_type": RuleType.modifier, "name": "Weekend Surcharge", "description": "Applied to Saturday and Sunday bookings", "base_price": Decimal("0"), "unit": "percentage", "sort_order": 1, "meta": {"type": "percentage", "value": 15}},
-    {"rule_type": RuleType.modifier, "name": "Holiday Surcharge", "description": "Applied on public holidays", "base_price": Decimal("0"), "unit": "percentage", "sort_order": 2, "meta": {"type": "percentage", "value": 25}},
+    {
+        "rule_type": RuleType.modifier, "slug": "weekend-surcharge", "name": "Weekend Surcharge",
+        "description": "Applied to Saturday and Sunday bookings", "base_price": Decimal("0"),
+        "unit": "percentage", "sort_order": 1,
+        "meta": {"type": "percentage", "value": 15, "applies_to": "weekend"},
+    },
 ]
+
+# Rules from the original generic seed (no slug). Matched on the exact
+# (rule_type, name) pair; anything else an admin created is left alone.
+LEGACY_RULES: set[tuple[RuleType, str]] = {
+    (RuleType.shoot_type, "Portraits"),
+    (RuleType.shoot_type, "Events"),
+    (RuleType.shoot_type, "Products"),
+    (RuleType.shoot_type, "Real Estate"),
+    (RuleType.package, "30 Minutes"),
+    (RuleType.package, "1 Hour"),
+    (RuleType.package, "2 Hours"),
+    (RuleType.package, "Half Day (4 hrs)"),
+    (RuleType.package, "Full Day (8 hrs)"),
+    (RuleType.addon, "Extra Edits (+5 photos)"),
+    (RuleType.addon, "Rush Delivery (48h)"),
+    (RuleType.addon, "Print Package"),
+    (RuleType.modifier, "Holiday Surcharge"),
+}
+# Legacy rules whose (type, name) is reused by the new catalog: adopted
+# (given a slug, keeping their admin-edited price) instead of duplicated.
+ADOPTABLE_LEGACY: set[tuple[RuleType, str]] = {
+    (RuleType.shoot_type, "Headshots"),
+    (RuleType.addon, "Second Location"),
+    (RuleType.modifier, "Weekend Surcharge"),
+}
+
+_REFRESHED_FIELDS = ("name", "description", "unit", "sort_order", "meta")
+
+
+def seed_pricing(session: Session) -> dict[str, int]:
+    """Upsert the catalog and retire legacy rules. Returns change counts."""
+    counts = {"created": 0, "updated": 0, "deactivated": 0}
+    all_rules = session.exec(select(PricingRule)).all()
+    by_slug = {r.slug: r for r in all_rules if r.slug}
+    unslugged = {(r.rule_type, r.name): r for r in all_rules if not r.slug}
+
+    for data in SEED_RULES:
+        rule = by_slug.get(data["slug"])
+        if rule is None and (data["rule_type"], data["name"]) in ADOPTABLE_LEGACY:
+            rule = unslugged.get((data["rule_type"], data["name"]))
+            if rule is not None:
+                rule.slug = data["slug"]
+        if rule is None:
+            session.add(PricingRule(**data))
+            counts["created"] += 1
+            continue
+        for fld in _REFRESHED_FIELDS:
+            setattr(rule, fld, data[fld])
+        rule.rule_type = data["rule_type"]
+        rule.active = True
+        rule.updated_at = datetime.now(timezone.utc)
+        session.add(rule)
+        counts["updated"] += 1
+
+    for key, rule in unslugged.items():
+        if key in LEGACY_RULES and rule.active:
+            rule.active = False
+            rule.updated_at = datetime.now(timezone.utc)
+            session.add(rule)
+            counts["deactivated"] += 1
+
+    session.commit()
+    return counts
 
 
 def seed() -> None:
     create_db_and_tables()
     with Session(engine) as session:
-        existing_names = {r.name for r in session.exec(select(PricingRule)).all()}
-        added = 0
-        for rule_data in SEED_RULES:
-            if rule_data["name"] not in existing_names:
-                rule = PricingRule(**rule_data)
-                session.add(rule)
-                added += 1
-        session.commit()
-        print(f"Seeded {added} pricing rules.")
+        counts = seed_pricing(session)
+        try:
+            from app.routers.public import PRICING_CACHE_KEY
+            from app.services import cache
+
+            cache.delete(PRICING_CACHE_KEY)
+        except Exception:
+            pass
+        print(
+            f"Pricing seed: {counts['created']} created, {counts['updated']} refreshed, "
+            f"{counts['deactivated']} legacy rules deactivated."
+        )
 
 
 if __name__ == "__main__":

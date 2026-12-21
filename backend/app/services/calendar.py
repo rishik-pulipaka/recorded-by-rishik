@@ -1,35 +1,88 @@
-"""Google Calendar integration.
+"""Google Calendar integration and availability.
 
 Stores the OAuth refresh token in the settings table under key
 "google_calendar_token" as JSON: {"refresh_token": "...", "token_uri": "..."}
 
-Business hours are stored under key "business_hours" as:
-{
-  "timezone": "America/Los_Angeles",
-  "days": [1,2,3,4,5,6],   # 1=Mon ... 6=Sat
-  "start_hour": 9,
-  "end_hour": 19
-}
+Business hours: the canonical stored shape is the one the admin settings UI
+writes, under key "business_hours_ui":
+  [{"day": 0-6 (0=Sunday), "open": "HH:MM", "close": "HH:MM", "enabled": bool}]
+interpreted as Pacific wall-clock time. The legacy "business_hours" key
+({"timezone", "days": [python weekday numbers], "start_hour", "end_hour"})
+is still read when no UI-shaped value exists.
+
+Availability = business hours minus (a) Google Calendar busy intervals and
+(b) bookings in the database that block the schedule. Google failures fail
+open, but database bookings always block.
 """
 
+import logging
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 from sqlmodel import Session, select
 
 from app.config import settings
+from app.models.booking import BookingEvent
 from app.models.settings import Setting
 from app.schemas.quote import AvailabilitySlot
+from app.services import scheduling
+
+logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
 _REDIRECT_URI_PATH = "/api/v1/admin/settings/google-calendar/callback"
 
-DEFAULT_BUSINESS_HOURS = {
-    "timezone": "America/Los_Angeles",
-    "days": [0, 1, 2, 3, 4, 5],  # Mon–Sat
-    "start_hour": 9,
-    "end_hour": 19,
-}
+DEFAULT_TIMEZONE = "America/Los_Angeles"
+_HHMM_LEN = 5
+
+
+def default_business_hours_ui() -> list[dict]:
+    # Sun closed; Mon–Sat 09:00–19:00.
+    return [
+        {"day": i, "open": "09:00", "close": "19:00", "enabled": 1 <= i <= 6}
+        for i in range(7)
+    ]
+
+
+def _parse_hhmm(value: Any) -> time | None:
+    if not isinstance(value, str) or len(value) != _HHMM_LEN:
+        return None
+    try:
+        return time(int(value[:2]), int(value[3:]))
+    except ValueError:
+        return None
+
+
+def _hours_from_ui(value: Any) -> dict[int, tuple[time, time]] | None:
+    """UI shape -> {python weekday: (open, close)}; None if malformed."""
+    if not isinstance(value, list):
+        return None
+    hours: dict[int, tuple[time, time]] = {}
+    for item in value:
+        if not isinstance(item, dict):
+            return None
+        day, opens, closes = item.get("day"), _parse_hhmm(item.get("open")), _parse_hhmm(item.get("close"))
+        if not isinstance(day, int) or isinstance(day, bool) or not 0 <= day <= 6:
+            return None
+        if opens is None or closes is None:
+            return None
+        if item.get("enabled") and opens < closes:
+            hours[(day - 1) % 7] = (opens, closes)  # UI 0=Sun -> python 6=Sun
+    return hours
+
+
+def _hours_from_legacy(value: Any) -> tuple[ZoneInfo, dict[int, tuple[time, time]]] | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        tz = ZoneInfo(value.get("timezone", DEFAULT_TIMEZONE))
+        opens, closes = time(int(value["start_hour"])), time(int(value["end_hour"]))
+        days = {int(d) for d in value["days"]}  # python weekday numbers
+    except (KeyError, ValueError, TypeError, OverflowError):
+        return None
+    if opens >= closes:
+        return None
+    return tz, {d: (opens, closes) for d in days if 0 <= d <= 6}
 
 
 class CalendarService:
@@ -115,31 +168,66 @@ class CalendarService:
             "token_uri": creds.token_uri,
         })
 
+    def _business_hours(self) -> tuple[ZoneInfo, dict[int, tuple[time, time]]]:
+        """(timezone, {python weekday: (open, close)}) from settings."""
+        ui = self._get_setting("business_hours_ui")
+        if ui is not None:
+            hours = _hours_from_ui(ui)
+            if hours is not None:
+                return ZoneInfo(DEFAULT_TIMEZONE), hours
+            logger.warning("Ignoring malformed business_hours_ui setting")
+        legacy = _hours_from_legacy(self._get_setting("business_hours"))
+        if legacy is not None:
+            return legacy
+        return ZoneInfo(DEFAULT_TIMEZONE), _hours_from_ui(default_business_hours_ui()) or {}
+
+    def effective_business_hours_ui(self) -> list[dict]:
+        """The schedule actually in force, in the admin UI's shape."""
+        ui = self._get_setting("business_hours_ui")
+        if ui is not None and _hours_from_ui(ui) is not None:
+            return ui
+        _, hours = self._business_hours()
+        result = []
+        for day in range(7):
+            opens, closes = hours.get((day - 1) % 7, (time(9, 0), time(19, 0)))
+            result.append({
+                "day": day,
+                "open": opens.strftime("%H:%M"),
+                "close": closes.strftime("%H:%M"),
+                "enabled": (day - 1) % 7 in hours,
+            })
+        return result
+
     def get_available_slots(
         self, from_date: date, to_date: date
     ) -> list[AvailabilitySlot]:
-        bh = self._get_setting("business_hours") or DEFAULT_BUSINESS_HOURS
+        tz, hours = self._business_hours()
         slots: list[AvailabilitySlot] = []
 
         service = self._get_service()
+
+        # Bookings already in the database block time regardless of whether
+        # Google Calendar is connected or reachable.
+        range_start = datetime.combine(from_date, time(0, 0), tzinfo=tz)
+        range_end = datetime.combine(to_date + timedelta(days=1), time(0, 0), tzinfo=tz)
+        db_busy = scheduling.blocking_intervals(self._session, range_start, range_end)
 
         # Business hours are wall-clock times in the business timezone
         # (e.g. 9:00 America/Los_Angeles), NOT UTC. Building the day window
         # in UTC shifted the freebusy check and every returned slot by the
         # UTC offset (7-8 hours), so availability was computed against the
         # wrong part of the day.
-        tz = ZoneInfo(bh.get("timezone", "America/Los_Angeles"))
-
         current = from_date
         while current <= to_date:
-            # Skip days outside business hours
-            if current.weekday() not in bh["days"]:
+            day_hours = hours.get(current.weekday())
+            if day_hours is None:
                 current += timedelta(days=1)
                 continue
 
-            day_start = datetime.combine(current, time(bh["start_hour"], 0), tzinfo=tz)
-            day_end = datetime.combine(current, time(bh["end_hour"], 0), tzinfo=tz)
+            day_start = datetime.combine(current, day_hours[0], tzinfo=tz)
+            day_end = datetime.combine(current, day_hours[1], tzinfo=tz)
 
+            google_busy: list[tuple[datetime, datetime]] = []
             if service:
                 try:
                     resp = service.freebusy().query(body={
@@ -147,21 +235,24 @@ class CalendarService:
                         "timeMax": day_end.isoformat(),
                         "items": [{"id": "primary"}],
                     }).execute()
-                    busy = resp.get("calendars", {}).get("primary", {}).get("busy", [])
+                    for b in resp.get("calendars", {}).get("primary", {}).get("busy", []):
+                        google_busy.append((
+                            scheduling.as_utc(datetime.fromisoformat(b["start"])),
+                            scheduling.as_utc(datetime.fromisoformat(b["end"])),
+                        ))
                 except Exception:
-                    busy = []
-            else:
-                busy = []
+                    logger.warning("Google freebusy query failed; using database bookings only")
+                    google_busy = []
 
-            # Generate hourly slots and mark availability
+            busy = google_busy + db_busy
+
+            # Hourly slots that fit entirely inside the day's hours
             slot_time = day_start
-            while slot_time < day_end:
+            while slot_time + timedelta(hours=1) <= day_end:
                 slot_end = slot_time + timedelta(hours=1)
-                is_busy = any(
-                    datetime.fromisoformat(b["start"]) < slot_end
-                    and datetime.fromisoformat(b["end"]) > slot_time
-                    for b in busy
-                )
+                slot_start_utc = scheduling.as_utc(slot_time)
+                slot_end_utc = scheduling.as_utc(slot_end)
+                is_busy = any(b_start < slot_end_utc and b_end > slot_start_utc for b_start, b_end in busy)
                 slots.append(AvailabilitySlot(
                     start=slot_time,
                     end=slot_end,
@@ -174,6 +265,14 @@ class CalendarService:
         return slots
 
     def create_booking_event(self, booking: Any, client: Any) -> str | None:
+        """Create the Google Calendar event and persist its id on the booking.
+
+        Call this AFTER the caller's own transaction has committed: it
+        commits, and the only pending changes at that point are the
+        calendar_event_id update and its audit event.
+        """
+        if getattr(booking, "calendar_event_id", None):
+            return booking.calendar_event_id
         service = self._get_service()
         if not service:
             return None
@@ -182,9 +281,7 @@ class CalendarService:
         # misinterpret them as local time (naive datetimes + a timeZone hint
         # would shift the event by hours).
         def _utc_iso(dt: datetime) -> str:
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.isoformat()
+            return scheduling.as_utc(dt).isoformat()
 
         event = {
             "summary": f"📸 {client.name} — {booking.shoot_type}",
@@ -192,7 +289,8 @@ class CalendarService:
                 f"Client: {client.name}\n"
                 f"Email: {client.email}\n"
                 f"Phone: {client.phone or 'N/A'}\n"
-                f"Package: {booking.shoot_type}\n"
+                f"Shoot: {booking.shoot_type}\n"
+                f"Package: {booking.package_id}\n"
                 f"Location: {booking.location}\n"
                 f"Notes: {booking.special_notes or 'None'}"
             ),
@@ -201,12 +299,24 @@ class CalendarService:
         }
         created = service.events().insert(calendarId="primary", body=event).execute()
         event_id: str = created.get("id", "")
+        if not event_id:
+            return None
 
-        # Persist event ID on booking
-        booking.calendar_event_id = event_id
-        booking.updated_at = datetime.now(timezone.utc)
-        self._session.add(booking)
-        self._session.commit()
+        try:
+            booking.calendar_event_id = event_id
+            booking.updated_at = datetime.now(timezone.utc)
+            self._session.add(booking)
+            self._session.add(BookingEvent(
+                booking_id=booking.id,
+                event_type="calendar_event_created",
+                payload={},
+            ))
+            self._session.commit()
+        except Exception:
+            # Don't leave an orphaned Google event we have no record of.
+            self._session.rollback()
+            self.delete_booking_event(event_id)
+            raise
 
         return event_id
 

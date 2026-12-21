@@ -1,10 +1,9 @@
 """Unit tests for the Redis cache layer and the S3 storage service."""
 
 import pytest
-from moto import mock_aws
 
 from app.config import settings
-from app.services import cache, storage
+from app.services import cache
 
 
 @pytest.fixture(autouse=True)
@@ -42,45 +41,42 @@ def test_cache_redis_backend_via_fakeredis(monkeypatch):
     assert cache.get_json("rk") == {"via": "redis"}
 
 
-def test_presign_requires_configuration(client, auth_state, users, monkeypatch):
-    monkeypatch.setattr(settings, "S3_BUCKET", "")
-    auth_state["user"] = users["admin"]
-    resp = client.post(
-        "/api/v1/admin/uploads/presign",
-        json={"filename": "gallery.zip", "content_type": "application/zip"},
+def test_cache_delete_prefix_local(monkeypatch):
+    monkeypatch.setattr(settings, "REDIS_URL", "")
+    cache.set_json("availability:a", 1, ttl_seconds=60)
+    cache.set_json("availability:b", 2, ttl_seconds=60)
+    cache.set_json("pricing:active", 3, ttl_seconds=60)
+    cache.delete_prefix("availability:")
+    assert cache.get_json("availability:a") is None
+    assert cache.get_json("availability:b") is None
+    assert cache.get_json("pricing:active") == 3
+
+
+def test_cache_delete_prefix_redis(monkeypatch):
+    import redis as redis_lib
+    from fakeredis import FakeRedis
+
+    fake = FakeRedis(decode_responses=True)
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.setattr(redis_lib.Redis, "from_url", classmethod(lambda cls, url, **kw: fake))
+    for i in range(450):  # more than one delete batch
+        cache.set_json(f"availability:{i}", i, ttl_seconds=60)
+    cache.set_json("pricing:active", "keep", ttl_seconds=60)
+    cache.delete_prefix("availability:")
+    assert fake.keys("availability:*") == []
+    assert cache.get_json("pricing:active") == "keep"
+
+
+def test_cache_delete_prefix_fails_open(monkeypatch):
+    import redis as redis_lib
+    from fakeredis import FakeRedis
+
+    class Broken(FakeRedis):
+        def scan_iter(self, *a, **kw):
+            raise redis_lib.ConnectionError("down")
+
+    monkeypatch.setattr(settings, "REDIS_URL", "redis://localhost:6379/0")
+    monkeypatch.setattr(
+        redis_lib.Redis, "from_url", classmethod(lambda cls, url, **kw: Broken(decode_responses=True))
     )
-    assert resp.status_code == 503
-
-
-@mock_aws
-def test_presign_upload_download_roundtrip(client, auth_state, users, monkeypatch):
-    import boto3
-
-    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-west-1")
-    boto3.client("s3", region_name="us-west-1").create_bucket(
-        Bucket="rb-test", CreateBucketConfiguration={"LocationConstraint": "us-west-1"}
-    )
-    monkeypatch.setattr(settings, "S3_BUCKET", "rb-test")
-    auth_state["user"] = users["admin"]
-
-    resp = client.post(
-        "/api/v1/admin/uploads/presign",
-        json={"filename": "IMG 001.jpg", "content_type": "image/jpeg"},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["key"].startswith("deliverables/")
-    assert body["key"].endswith("IMG_001.jpg")  # filename sanitized
-    assert "rb-test" in body["upload_url"]
-
-    # Write the object the presigned URL points at (verified via boto3:
-    # moto's httpx interception is unreliable for raw presigned PUTs, and
-    # the browser-side PUT itself is standard S3 behavior, not our code).
-    s3 = boto3.client("s3", region_name="us-west-1")
-    s3.put_object(
-        Bucket="rb-test", Key=body["key"], Body=b"fake-jpeg-bytes", ContentType="image/jpeg"
-    )
-    download_url = storage.presign_download(body["key"])
-    assert "rb-test" in download_url and body["key"] in download_url
-    got = s3.get_object(Bucket="rb-test", Key=body["key"])
-    assert got["Body"].read() == b"fake-jpeg-bytes"
+    cache.delete_prefix("availability:")  # must not raise

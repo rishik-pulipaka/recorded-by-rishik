@@ -25,3 +25,12 @@ class Settings(BaseSettings):
 
 
 settings = Settings()  # type: ignore[call-arg]
+
+
+def frontend_origin() -> str:
+    """Public frontend URL: first non-localhost ALLOWED_ORIGINS entry, else the first, else localhost."""
+    origins = settings.ALLOWED_ORIGINS or []
+    for o in origins:
+        if not o.startswith("http://localhost"):
+            return o.rstrip("/")
+    return (origins[0] if origins else "http://localhost:3000").rstrip("/")

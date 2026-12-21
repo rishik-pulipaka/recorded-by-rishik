@@ -22,15 +22,17 @@ BOOKING_PAYLOAD = {
 def test_pricing_lists_active_rules_sorted(client, pricing):
     resp = client.get("/api/v1/pricing")
     assert resp.status_code == 200
-    names = [r["name"] for r in resp.json()]
-    assert "1 Hour" in names
-    assert "Weekend Surcharge" in names
+    rules = resp.json()
+    slugs = [r["slug"] for r in rules]
+    assert "headshot-standard" in slugs
+    assert "weekend-surcharge" in slugs
+    assert [r["sort_order"] for r in rules] == sorted(r["sort_order"] for r in rules)
 
 
 def test_pricing_is_cached_until_admin_edit(client, session, pricing, auth_state, users):
     first = client.get("/api/v1/pricing").json()
     # Change the price directly in the DB: the API still serves the cache.
-    rule = pricing["1 Hour"]
+    rule = pricing["headshot-standard"]
     rule.base_price = rule.base_price + 50
     session.add(rule)
     session.commit()
@@ -43,8 +45,8 @@ def test_pricing_is_cached_until_admin_edit(client, session, pricing, auth_state
     )
     assert resp.status_code == 200
     third = client.get("/api/v1/pricing").json()
-    one_hour = [r for r in third if r["name"] == "1 Hour"][0]
-    assert float(one_hour["base_price"]) == 200.0
+    standard = [r for r in third if r["slug"] == "headshot-standard"][0]
+    assert float(standard["base_price"]) == 200.0
 
 
 def test_create_quote_persists_and_totals(client, session, pricing):
@@ -53,7 +55,7 @@ def test_create_quote_persists_and_totals(client, session, pricing):
         json={
             "session_id": "sess-9",
             "shoot_type": "Headshots",
-            "package_id": str(pricing["1 Hour"].id),
+            "package_id": str(pricing["headshot-standard"].id),
             "addon_ids": [],
             "date": "2026-11-09",
             "location": "Riverside",
@@ -67,12 +69,13 @@ def test_create_quote_persists_and_totals(client, session, pricing):
     assert str(stored[0].id) == body["id"]
 
 
-def test_create_booking_makes_pending_user_and_event(client, session):
+def test_create_booking_makes_pending_user_and_event(client, session, pricing):
     resp = client.post("/api/v1/bookings", json=BOOKING_PAYLOAD)
     assert resp.status_code == 201
     body = resp.json()
     # headshot-basic $65 + rush $50, from the pricing table
     assert float(body["quote_total"]) == 115.0
+    assert body["package_id"] == "headshot-basic"
     assert body["status"] == "pending_confirmation"
 
     user = session.exec(select(User).where(User.email == "new@example.com")).one()
