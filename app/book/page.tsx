@@ -1263,7 +1263,7 @@ function QuotePanel({
             ))}
           </div>
           <p className="text-xs text-white/40 mt-4 pt-4 border-t border-white/10">
-            Select a date for your final quote. Listed prices are catalog prices; weekend rates may apply.
+            Select a date for your final quote.
           </p>
         </>
       ) : (

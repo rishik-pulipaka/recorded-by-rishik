@@ -62,7 +62,7 @@ def test_inactive_addon_is_rejected(session, pricing):
 
 
 @pytest.mark.parametrize("day", [SATURDAY, SUNDAY])
-def test_weekend_modifier_applies_on_weekend(session, pricing, day):
+def test_weekend_modifier_applies_on_weekend(session, pricing, day, weekend_on):
     result = QuoteEngine(session).calculate(_req(pricing["headshot-standard"].id, on=day))
     # 15% weekend surcharge on the $100 package
     assert len(result.modifiers) == 1
@@ -70,7 +70,7 @@ def test_weekend_modifier_applies_on_weekend(session, pricing, day):
     assert result.total == Decimal("115.00")
 
 
-def test_weekend_modifier_applies_to_package_plus_addons(session, pricing):
+def test_weekend_modifier_applies_to_package_plus_addons(session, pricing, weekend_on):
     result = QuoteEngine(session).calculate(
         _req(pricing["modeling-pro"].id, [pricing["second-location"].id], on=SATURDAY, shoot_type="modeling")
     )
@@ -84,7 +84,7 @@ def test_weekend_modifier_not_applied_on_weekday(session, pricing):
     assert result.modifiers == []
 
 
-def test_money_is_quantized_to_cents(session, pricing):
+def test_money_is_quantized_to_cents(session, pricing, weekend_on):
     pricing["headshot-basic"].base_price = Decimal("65.333")
     session.add(pricing["headshot-basic"])
     session.commit()

@@ -142,3 +142,16 @@ def test_calendar_callback_needs_the_admins_one_time_state(client, session, as_a
     assert "calendar=connected" in hit(f"code=mine&state={state}")
     assert "calendar=error" in hit(f"code=again&state={state}")
     assert linked == ["mine"]
+
+
+# ── sports and weekends ──────────────────────────────────────────────────────
+
+def test_sports_games_are_flat_priced_and_weekends_cost_the_same(client, pricing):
+    def total(shoot, package, day):
+        return Decimal(client.post("/api/v1/quotes", json={
+            "session_id": "s", "shoot_type": shoot, "package_id": package,
+            "addon_ids": [], "date": day, "location": "x",
+        }).json()["total"])
+
+    assert total("sports", "sports-standard", "2026-11-21") == Decimal("150.00")  # Saturday
+    assert total("team_sports", "team-game", "2026-11-20") == Decimal("300.00")

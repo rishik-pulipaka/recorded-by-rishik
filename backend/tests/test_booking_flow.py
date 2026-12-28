@@ -48,7 +48,7 @@ def test_weekday_total_comes_from_db_rules(client, session, pricing, booking_pay
     assert resp.json()["package_id"] == "headshot-basic"
 
 
-def test_weekend_surcharge_uses_pacific_date(client, pricing, booking_payload):
+def test_weekend_surcharge_uses_pacific_date(client, pricing, booking_payload, weekend_on):
     sat = _post(client, booking_payload(
         start_time="2026-11-21T10:00:00", end_time="2026-11-21T10:30:00", addon_ids=["rush"]))
     assert Decimal(sat.json()["quote_total"]) == Decimal("132.25")  # (65+50) * 1.15
