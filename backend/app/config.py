@@ -7,6 +7,9 @@ class Settings(BaseSettings):
     CLERK_SECRET_KEY: str
     CLERK_JWKS_URL: str
     RESEND_API_KEY: str = ""
+    # Sender address. resend.dev only delivers to the Resend account owner, so
+    # clients get nothing until this is an address on a domain verified in Resend.
+    EMAIL_FROM: str = "Recorded by Rishik <onboarding@resend.dev>"
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
     SENTRY_DSN: str = ""

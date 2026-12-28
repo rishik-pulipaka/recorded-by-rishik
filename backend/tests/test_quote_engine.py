@@ -15,7 +15,7 @@ SATURDAY = date(2026, 11, 14)
 SUNDAY = date(2026, 11, 15)
 
 
-def _req(package_id, addon_ids=(), on=MONDAY, shoot_type="headshots"):
+def _req(package_id, addon_ids=(), on=MONDAY, shoot_type="headshots", **kw):
     return QuoteRequest(
         session_id="sess-1",
         shoot_type=shoot_type,
@@ -23,6 +23,7 @@ def _req(package_id, addon_ids=(), on=MONDAY, shoot_type="headshots"):
         addon_ids=list(addon_ids),
         date=on,
         location="Riverside",
+        **kw,
     )
 
 
@@ -61,7 +62,7 @@ def test_inactive_addon_is_rejected(session, pricing):
 
 
 @pytest.mark.parametrize("day", [SATURDAY, SUNDAY])
-def test_weekend_modifier_applies_on_weekend(session, pricing, day):
+def test_weekend_modifier_applies_on_weekend(session, pricing, day, weekend_on):
     result = QuoteEngine(session).calculate(_req(pricing["headshot-standard"].id, on=day))
     # 15% weekend surcharge on the $100 package
     assert len(result.modifiers) == 1
@@ -69,7 +70,7 @@ def test_weekend_modifier_applies_on_weekend(session, pricing, day):
     assert result.total == Decimal("115.00")
 
 
-def test_weekend_modifier_applies_to_package_plus_addons(session, pricing):
+def test_weekend_modifier_applies_to_package_plus_addons(session, pricing, weekend_on):
     result = QuoteEngine(session).calculate(
         _req(pricing["modeling-pro"].id, [pricing["second-location"].id], on=SATURDAY, shoot_type="modeling")
     )
@@ -83,7 +84,7 @@ def test_weekend_modifier_not_applied_on_weekday(session, pricing):
     assert result.modifiers == []
 
 
-def test_money_is_quantized_to_cents(session, pricing):
+def test_money_is_quantized_to_cents(session, pricing, weekend_on):
     pricing["headshot-basic"].base_price = Decimal("65.333")
     session.add(pricing["headshot-basic"])
     session.commit()
@@ -123,9 +124,9 @@ def test_shoot_type_must_match_package(session, pricing):
     assert exc.value.status_code == 422
     # Display-name spellings of the shoot type are accepted
     ok = QuoteEngine(session).calculate(
-        _req(pricing["group-headshot-sm"].id, shoot_type="Group Headshots")
+        _req(pricing["group-headshot-sm"].id, shoot_type="Group Headshots", group_size=3)
     )
-    assert ok.total == Decimal("55.00")
+    assert ok.total == Decimal("165.00")  # 3 people at $55
 
 
 def test_package_without_shoot_type_meta_accepts_any_shoot_type(session):

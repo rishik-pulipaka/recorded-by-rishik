@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -33,6 +33,7 @@ import {
   isValidIso,
   pacificToday,
 } from "@/lib/scheduling";
+import { CONTACT_EMAIL } from "@/lib/contact";
 import { useQuote, type QuoteState } from "./useQuote";
 
 const mono = Montserrat({ subsets: ["latin"], weight: "400" });
@@ -57,6 +58,8 @@ interface BookingDraft {
   packageId: string;
   /** Add-on slugs */
   addonIds: string[];
+  /** People in the group; only used by per-person packages */
+  groupSize: number | null;
   /** YYYY-MM-DD (Pacific business date) */
   date: string;
   /** Start of the chosen slot, ISO with offset, exactly as the availability API returned it */
@@ -77,6 +80,7 @@ const defaultDraft = (): BookingDraft => ({
   shootType: "",
   packageId: "",
   addonIds: [],
+  groupSize: null,
   date: "",
   slotStart: "",
   locationType: "client_choice",
@@ -110,6 +114,7 @@ function restoreDraft(raw: unknown): BookingDraft {
     shootType: str(r.shootType),
     packageId: str(r.packageId),
     addonIds: Array.isArray(r.addonIds) ? r.addonIds.filter((a): a is string => typeof a === "string") : [],
+    groupSize: typeof r.groupSize === "number" && Number.isInteger(r.groupSize) ? r.groupSize : null,
     date: str(r.date),
     slotStart: str(r.slotStart),
     locationType,
@@ -133,6 +138,10 @@ function restoreDraft(raw: unknown): BookingDraft {
   return draft;
 }
 
+function isGroupSizeOk(pkg: Package, size: number | null): boolean {
+  return !pkg.pricePerPerson || (size !== null && size >= pkg.minPeople && size <= pkg.maxPeople);
+}
+
 /** Drop selections that no longer exist in the live catalog. */
 function reconcileDraft(draft: BookingDraft, catalog: Catalog): { draft: BookingDraft; changed: boolean } {
   let next = draft;
@@ -146,6 +155,9 @@ function reconcileDraft(draft: BookingDraft, catalog: Catalog): { draft: Booking
     const pkg = catalog.packages.find((p) => p.id === next.packageId);
     if (!pkg || pkg.shootType !== next.shootType) {
       patch({ packageId: "", slotStart: "", step: Math.min(next.step, 2) });
+    } else if (!isGroupSizeOk(pkg, next.groupSize) && next.step > 2) {
+      // A saved draft from before group size was asked for.
+      patch({ step: 2 });
     }
   }
   if (!next.shootType && next.step > 1) patch({ step: 1 });
@@ -251,7 +263,7 @@ export default function BookPage() {
   // Backend quote: needs a package and a date. Location is "To be confirmed" until it is chosen.
   const finalLocation = locationLabel(draft);
   const quoteParams: QuoteRequest | null =
-    pkg && draft.shootType && isValidDateString(draft.date) && draft.date >= pacificToday()
+    pkg && isGroupSizeOk(pkg, draft.groupSize) && draft.shootType && isValidDateString(draft.date) && draft.date >= pacificToday()
       ? {
           session_id: draft.sessionId,
           shoot_type: draft.shootType,
@@ -259,6 +271,7 @@ export default function BookPage() {
           addon_ids: selectedAddons.map((a) => a.id),
           date: draft.date,
           location: draft.step >= 6 && finalLocation ? finalLocation : LOCATION_TBC,
+          group_size: pkg.pricePerPerson ? draft.groupSize : null,
         }
       : null;
   const { state: quoteState, retry: retryQuote, ensure: ensureQuote } = useQuote(quoteParams);
@@ -282,6 +295,7 @@ export default function BookPage() {
         start_time: draft.slotStart,
         end_time: bookingEndIso(draft.slotStart, pkg.durationHours),
         location: finalLocation || LOCATION_TBC,
+        group_size: quoteParams.group_size,
         special_notes: draft.specialNotes || null,
         name: draft.name,
         email: draft.email,
@@ -306,7 +320,7 @@ export default function BookPage() {
       setSubmitError(
         status === 409
           ? `${message}. Your details are saved. Review your selections or pick another time, then try again.`
-          : message
+          : `${message} Your details are still here. If it keeps failing, email ${CONTACT_EMAIL} and I'll book you in myself.`
       );
       // A quote the backend rejected (expired/used) must be replaced before the next attempt.
       if (/quote/i.test(message)) retryQuote();
@@ -449,9 +463,18 @@ export default function BookPage() {
               value={draft.packageId}
               shootType={draft.shootType}
               onChange={(v) => {
-                update(v === draft.packageId ? { packageId: v } : { packageId: v, slotStart: "" });
-                next();
+                const picked = readyCatalog.packages.find((p) => p.id === v);
+                const perPerson = !!picked?.pricePerPerson;
+                update({
+                  packageId: v,
+                  ...(v === draft.packageId ? {} : { slotStart: "", groupSize: perPerson ? picked!.minPeople : null }),
+                });
+                // Per-person packages stay here to ask for the group size.
+                if (!perPerson) next();
               }}
+              groupSize={draft.groupSize}
+              onGroupSize={(n) => update({ groupSize: n })}
+              onNext={next}
               onBack={back}
             />
           )}
@@ -556,19 +579,28 @@ function Step2({
   value,
   shootType,
   onChange,
+  groupSize,
+  onGroupSize,
+  onNext,
   onBack,
 }: {
   packages: Package[];
   value: string;
   shootType: string;
   onChange: (v: string) => void;
+  groupSize: number | null;
+  onGroupSize: (n: number | null) => void;
+  onNext: () => void;
   onBack: () => void;
 }) {
+  const chosen = packages.find((p) => p.id === value);
+  const askSize = !!chosen?.pricePerPerson;
+  const sizeOk = !!chosen && isGroupSizeOk(chosen, groupSize);
   const isGroupType = shootType === "group_headshots" || shootType === "group_modeling" || packages.some((p) => p.pricePerPerson);
   return (
     <div className="flex flex-col gap-4">
       {isGroupType && (
-        <p className="text-sm text-white/50 -mt-4 mb-2">Priced per person — final total depends on group size.</p>
+        <p className="text-sm text-white/50 -mt-4 mb-2">Priced per person. Pick a group, then tell me how many people.</p>
       )}
       {packages.length === 0 && (
         <p className="text-sm text-white/50 border border-white/10 rounded-xl p-6">
@@ -577,8 +609,8 @@ function Step2({
         </p>
       )}
       {packages.map((pkg) => (
+        <Fragment key={pkg.id}>
         <button
-          key={pkg.id}
           onClick={() => onChange(pkg.id)}
           className={`text-left p-6 rounded-xl border transition-all duration-200 flex items-center justify-between gap-4 ${
             value === pkg.id ? "border-white bg-white/10" : "border-white/15 hover:border-white/40"
@@ -599,8 +631,35 @@ function Step2({
             {pkg.pricePerPerson && <p className="text-xs text-white/40">per person</p>}
           </div>
         </button>
+        {askSize && pkg.id === chosen.id && (
+          <div className="border border-white/15 rounded-xl p-6">
+            <label htmlFor="group-size" className="block text-sm text-white/70 mb-2">
+              How many people? ({chosen.minPeople} to {chosen.maxPeople})
+            </label>
+            <input
+              id="group-size"
+              type="number"
+              inputMode="numeric"
+              min={chosen.minPeople}
+              max={chosen.maxPeople}
+              step={1}
+              value={groupSize ?? ""}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                onGroupSize(e.target.value !== "" && Number.isInteger(n) ? n : null);
+              }}
+              className={`${inputCls(!sizeOk)} sm:w-40`}
+            />
+            {!sizeOk && (
+              <p className="text-red-400 text-xs mt-2">
+                This group is for {chosen.minPeople} to {chosen.maxPeople} people. Pick another group for a different size.
+              </p>
+            )}
+          </div>
+        )}
+        </Fragment>
       ))}
-      <NavRow onBack={onBack} hideNext />
+      <NavRow onBack={onBack} onNext={askSize && sizeOk ? onNext : undefined} hideNext={!askSize} />
     </div>
   );
 }
@@ -971,7 +1030,7 @@ function StepReview({
         { label: "Session Type", value: shootTypeName, step: 1 },
         {
           label: "Package",
-          value: pkg ? `${pkg.name} — ${formatMoney(pkg.price)}${pkg.pricePerPerson ? " per person" : ""}` : "",
+          value: pkg ? `${pkg.name}, ${formatMoney(pkg.price)}${pkg.pricePerPerson ? ` per person, ${draft.groupSize} people` : ""}` : "",
           step: 2,
         },
         { label: "Add-ons", value: addons.length ? addons.map((a) => a.name).join(", ") : "None", step: 3 },
@@ -1009,7 +1068,6 @@ function StepReview({
         {quoteState.status === "ready" && (
           <p className="text-xs text-white/30 mt-2">
             * Final price confirmed by Rishik. Deposit details sent on confirmation.
-            {pkg?.pricePerPerson && " Group session total depends on number of attendees."}
           </p>
         )}
       </div>
@@ -1205,9 +1263,8 @@ function QuotePanel({
             ))}
           </div>
           <p className="text-xs text-white/40 mt-4 pt-4 border-t border-white/10">
-            Select a date for your final quote. Listed prices are catalog prices; weekend rates may apply.
+            Select a date for your final quote.
           </p>
-          {pkg.pricePerPerson && <p className="text-xs text-white/30 mt-2">Group total depends on attendees.</p>}
         </>
       ) : (
         <>
@@ -1215,7 +1272,6 @@ function QuotePanel({
           {quoteState.status === "ready" && (
             <p className="text-xs text-white/30 mt-2">
               Confirmed by Rishik after submission.
-              {pkg.pricePerPerson && " Group total depends on attendees."}
             </p>
           )}
         </>

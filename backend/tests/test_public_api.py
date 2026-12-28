@@ -25,7 +25,7 @@ def test_pricing_lists_active_rules_sorted(client, pricing):
     rules = resp.json()
     slugs = [r["slug"] for r in rules]
     assert "headshot-standard" in slugs
-    assert "weekend-surcharge" in slugs
+    assert "weekend-surcharge" not in slugs  # switched off
     assert [r["sort_order"] for r in rules] == sorted(r["sort_order"] for r in rules)
 
 

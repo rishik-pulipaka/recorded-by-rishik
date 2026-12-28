@@ -17,6 +17,8 @@ class BookingCreate(BaseModel):
     start_time: datetime
     end_time: datetime
     location: str
+    # Required for per-person packages, ignored for the rest
+    group_size: int | None = Field(default=None, ge=1)
     special_notes: str | None = None
     # Contact info (used to find/create the client user)
     name: str
@@ -32,6 +34,7 @@ class BookingRead(BaseModel):
     start_time: datetime
     end_time: datetime
     location: str
+    group_size: int | None = None
     special_notes: str | None
     status: BookingStatus
     quote_total: Decimal

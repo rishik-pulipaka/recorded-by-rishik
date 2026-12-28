@@ -17,7 +17,7 @@ async function getOverview() {
     const token = await getToken();
     const res = await fetch(`${API}/api/v1/admin/analytics/overview`, {
       headers: { Authorization: `Bearer ${token}` },
-      next: { revalidate: 60 },
+      cache: "no-store",
     });
     if (!res.ok) return null;
     return res.json() as Promise<{

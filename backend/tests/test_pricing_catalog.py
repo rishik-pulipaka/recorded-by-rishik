@@ -17,12 +17,12 @@ def _active(session, rule_type):
 
 
 def test_seed_creates_the_product_catalog(session, pricing):
-    assert len(_active(session, RuleType.shoot_type)) == 4
-    assert len(_active(session, RuleType.package)) == 12
+    assert len(_active(session, RuleType.shoot_type)) == 6
+    assert len(_active(session, RuleType.package)) == 17
     assert len(_active(session, RuleType.addon)) == 3
-    assert len(_active(session, RuleType.modifier)) == 1
+    assert len(_active(session, RuleType.modifier)) == 0  # weekend surcharge is off
     assert {r.slug for r in _active(session, RuleType.shoot_type)} == {
-        "headshots", "group_headshots", "modeling", "group_modeling",
+        "headshots", "group_headshots", "modeling", "group_modeling", "sports", "team_sports",
     }
     prices = {s: r.base_price for s, r in pricing.items()}
     assert prices["headshot-basic"] == 65 and prices["headshot-standard"] == 100
@@ -102,7 +102,7 @@ def test_seed_deactivates_only_known_legacy_rules(session):
     # Legacy rows reusing a new catalog name are adopted, not duplicated
     for name, slug in (("Headshots", "headshots"), ("Second Location", "second-location"),
                        ("Weekend Surcharge", "weekend-surcharge")):
-        assert rows[name].slug == slug and rows[name].active is True
+        assert rows[name].slug == slug and rows[name].active is (slug != "weekend-surcharge")
         assert rows[name].base_price in (Decimal("40"), Decimal("0"))  # price/meta rules preserved or refreshed
     assert rows["Second Location"].base_price == Decimal("40")
     names = [r.name for r in session.exec(select(PricingRule).where(PricingRule.rule_type == RuleType.shoot_type)).all()]
@@ -163,7 +163,7 @@ def _quote(client, **kw):
     return client.post("/api/v1/quotes", json=body)
 
 
-def test_quote_persists_addon_snapshots_and_ids(client, session, pricing):
+def test_quote_persists_addon_snapshots_and_ids(client, session, pricing, weekend_on):
     resp = _quote(client, addon_ids=[str(pricing["rush"].id), "extra-edits"], date="2026-11-14")
     assert resp.status_code == 200
     body = resp.json()

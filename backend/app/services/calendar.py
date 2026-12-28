@@ -15,6 +15,7 @@ Availability = business hours minus (a) Google Calendar busy intervals and
 open, but database bookings always block.
 """
 
+import secrets
 import logging
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
@@ -29,6 +30,8 @@ from app.services import scheduling
 
 logger = logging.getLogger(__name__)
 
+_OAUTH_STATE_KEY = "google_oauth_state"
+_OAUTH_STATE_TTL = timedelta(minutes=15)
 SCOPES = ["https://www.googleapis.com/auth/calendar"]
 _REDIRECT_URI_PATH = "/api/v1/admin/settings/google-calendar/callback"
 
@@ -156,8 +159,24 @@ class CalendarService:
             # Pre-selects this Google account on the consent screen, so the
             # admin's browser doesn't default to whatever account is signed in.
             kwargs["login_hint"] = login_hint
-        auth_url, _ = flow.authorization_url(**kwargs)
+        # One-shot secret that proves the callback came from a connect this admin
+        # started. Without it, anyone could link their own calendar.
+        state = secrets.token_urlsafe(32)
+        self._set_setting(_OAUTH_STATE_KEY, {
+            "state": state,
+            "expires_at": (datetime.now(timezone.utc) + _OAUTH_STATE_TTL).isoformat(),
+        })
+        auth_url, _ = flow.authorization_url(state=state, **kwargs)
         return auth_url
+
+    def consume_oauth_state(self, state: str | None) -> bool:
+        """True once for the state issued by the latest get_auth_url call."""
+        saved = self._get_setting(_OAUTH_STATE_KEY) or {}
+        expected, expires = saved.get("state"), saved.get("expires_at")
+        if not (state and expected and expires and secrets.compare_digest(state.encode(), expected.encode())):
+            return False
+        self._set_setting(_OAUTH_STATE_KEY, {})
+        return datetime.now(timezone.utc) < datetime.fromisoformat(expires)
 
     def exchange_code(self, code: str) -> None:
         flow = self._build_flow()

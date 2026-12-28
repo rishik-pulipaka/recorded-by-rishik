@@ -4,8 +4,8 @@ Run after the schema is in place (first deploy and whenever the catalog
 changes):
   cd backend && python -m app.seed
 
-The catalog mirrors the product the site sells: 4 shoot types, 12 packages,
-3 add-ons and a weekend modifier. Re-running is safe:
+The catalog mirrors the product the site sells: 6 shoot types, 17 packages
+and 3 add-ons. The weekend surcharge exists but is switched off. Re-running is safe:
   * rules are matched by slug; missing ones are created
   * an existing rule's base_price is NEVER overwritten (admin edits win);
     name/description/unit/sort_order/active/meta are refreshed from the seed
@@ -30,19 +30,21 @@ def _shoot(slug: str, name: str, description: str, emoji: str, sort: int) -> dic
 
 def _package(
     slug: str, shoot_type: str, name: str, price: int, photos: str, description: str,
-    duration_hours: float, sort: int, per_person: bool = False, popular: bool = False,
+    duration_hours: float, sort: int, people: tuple[int, int] | None = None, popular: bool = False,
 ) -> dict:
     meta: dict = {
         "shoot_type": shoot_type,
         "photos": photos,
         "duration_hours": duration_hours,
-        "price_per_person": per_person,
+        "price_per_person": people is not None,
     }
+    if people:
+        meta["min_people"], meta["max_people"] = people
     if popular:
         meta["popular"] = True
     return {
         "rule_type": RuleType.package, "slug": slug, "name": name, "description": description,
-        "base_price": Decimal(price), "unit": "per_person" if per_person else "flat",
+        "base_price": Decimal(price), "unit": "per_person" if people else "flat",
         "sort_order": sort, "meta": meta,
     }
 
@@ -58,6 +60,8 @@ SEED_RULES: list[dict] = [
     # ── Shoot types ───────────────────────────────────────────────────────────
     _shoot("headshots", "Headshots", "Professional headshots for LinkedIn, acting portfolios & directories", "💼", 1),
     _shoot("group_headshots", "Group Headshots", "Team & organization headshot sessions — priced per person", "👥", 2),
+    _shoot("sports", "Sports: One Athlete", "Game coverage that follows one athlete", "🏀", 5),
+    _shoot("team_sports", "Sports: Whole Team", "Game coverage for the full team, one flat price", "🏆", 6),
     _shoot("modeling", "Modeling", "Individual modeling & portfolio sessions", "✨", 3),
     _shoot("group_modeling", "Group Modeling", "Group modeling sessions — priced per person", "🌟", 4),
 
@@ -65,15 +69,21 @@ SEED_RULES: list[dict] = [
     _package("headshot-basic", "headshots", "Basic", 65, "3", "Quick professional update", 0.5, 1),
     _package("headshot-standard", "headshots", "Standard", 100, "5", "Covers all the bases — the most popular choice", 0.75, 2, popular=True),
     _package("headshot-pro", "headshots", "Pro", 175, "10", "Full coverage with multiple looks", 1, 3),
-    _package("group-headshot-sm", "group_headshots", "Small Group (2–4)", 55, "3 per person", "Priced per person — 3 photos each", 1, 4, per_person=True),
-    _package("group-headshot-md", "group_headshots", "Medium Group (5–9)", 45, "3 per person", "Priced per person — 3 photos each", 1.5, 5, per_person=True),
-    _package("group-headshot-lg", "group_headshots", "Large Group (10+)", 40, "3 per person", "Priced per person — 3 photos each", 2, 6, per_person=True),
+    _package("group-headshot-sm", "group_headshots", "Small Group (2–4)", 55, "3 per person", "Priced per person — 3 photos each", 1, 4, people=(2, 4)),
+    _package("group-headshot-md", "group_headshots", "Medium Group (5–9)", 45, "3 per person", "Priced per person — 3 photos each", 1.5, 5, people=(5, 9)),
+    _package("group-headshot-lg", "group_headshots", "Large Group (10+)", 40, "3 per person", "Priced per person — 3 photos each", 2, 6, people=(10, 100)),
     _package("modeling-basic", "modeling", "Basic", 85, "6", "Essential portfolio starter", 1, 7),
     _package("modeling-standard", "modeling", "Standard", 130, "10–12", "Strong portfolio coverage", 1.5, 8),
     _package("modeling-pro", "modeling", "Pro", 200, "15–18", "Full portfolio build with multiple looks", 2, 9),
-    _package("group-modeling-sm", "group_modeling", "Small Group (2–4)", 70, "6 per person", "Priced per person — 6 photos each", 1.5, 10, per_person=True),
-    _package("group-modeling-md", "group_modeling", "Medium Group (5–9)", 60, "6 per person", "Priced per person — 6 photos each", 2, 11, per_person=True),
-    _package("group-modeling-lg", "group_modeling", "Large Group (10+)", 55, "6 per person", "Priced per person — 6 photos each", 2.5, 12, per_person=True),
+    _package("group-modeling-sm", "group_modeling", "Small Group (2–4)", 70, "6 per person", "Priced per person — 6 photos each", 1.5, 10, people=(2, 4)),
+    _package("group-modeling-md", "group_modeling", "Medium Group (5–9)", 60, "6 per person", "Priced per person — 6 photos each", 2, 11, people=(5, 9)),
+    _package("group-modeling-lg", "group_modeling", "Large Group (10+)", 55, "6 per person", "Priced per person — 6 photos each", 2.5, 12, people=(10, 100)),
+    # Sports prices are per game, not per person. Durations fit the slot picker.
+    _package("sports-basic", "sports", "Basic", 90, "10", "One athlete, up to one hour of a game", 1, 13),
+    _package("sports-standard", "sports", "Full Game", 150, "20", "One athlete, warmups to final whistle, up to two hours", 2, 14, popular=True),
+    _package("sports-pro", "sports", "Game Day", 225, "30", "One athlete, the full game plus posed portraits in uniform", 2.5, 15),
+    _package("team-game", "team_sports", "Team Game", 300, "50", "One full game, up to two hours, photos of the whole team", 2, 16),
+    _package("team-tournament", "team_sports", "Tournament", 500, "90", "Two or more games on the same day, up to four hours", 4, 17),
 
     # ── Add-ons ───────────────────────────────────────────────────────────────
     _addon("extra-edits", "Extra Edits", "+5 fully edited photos", 25, 1),
@@ -85,6 +95,8 @@ SEED_RULES: list[dict] = [
         "rule_type": RuleType.modifier, "slug": "weekend-surcharge", "name": "Weekend Surcharge",
         "description": "Applied to Saturday and Sunday bookings", "base_price": Decimal("0"),
         "unit": "percentage", "sort_order": 1,
+        # Off: weekends cost the same as weekdays. Set active to turn it on.
+        "active": False,
         "meta": {"type": "percentage", "value": 15, "applies_to": "weekend"},
     },
 ]
@@ -137,7 +149,7 @@ def seed_pricing(session: Session) -> dict[str, int]:
         for fld in _REFRESHED_FIELDS:
             setattr(rule, fld, data[fld])
         rule.rule_type = data["rule_type"]
-        rule.active = True
+        rule.active = data.get("active", True)
         rule.updated_at = datetime.now(timezone.utc)
         session.add(rule)
         counts["updated"] += 1

@@ -22,6 +22,7 @@ class Quote(SQLModel, table=True):
     package_id: Optional[str] = Field(default=None)
     # Service date the quote was priced for (weekend modifier depends on it)
     service_date: Optional[date] = Field(default=None)
+    group_size: Optional[int] = Field(default=None)
     # Add-on selection stored as JSON snapshot: [{"id","slug","name","price"}].
     # Legacy rows hold a plain list of add-on id strings.
     addons: Optional[Any] = Field(default=None, sa_column=Column(JSONB().with_variant(JSON(), "sqlite"), nullable=True))

@@ -101,6 +101,15 @@ def pricing(session):
 
 
 @pytest.fixture()
+def weekend_on(session, pricing):
+    """The weekend surcharge ships switched off; these tests cover the feature."""
+    rule = pricing["weekend-surcharge"]
+    rule.active = True
+    session.add(rule)
+    session.commit()
+
+
+@pytest.fixture()
 def booking_payload():
     """Factory for POST /bookings bodies (Friday 2026-11-20 10:00 Pacific by default)."""
 

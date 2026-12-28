@@ -31,6 +31,8 @@ class Booking(SQLModel, table=True):
     start_time: datetime = Field(index=True)
     end_time: datetime
     location: str
+    # Number of people, for per-person packages only
+    group_size: Optional[int] = Field(default=None)
     special_notes: Optional[str] = Field(default=None)
     status: BookingStatus = Field(default=BookingStatus.pending_confirmation, index=True)
     quote_total: Decimal = Field(default=Decimal("0.00"), decimal_places=2, max_digits=10)

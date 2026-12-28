@@ -42,6 +42,9 @@ export interface Package {
   photos: string;
   durationHours: number;
   pricePerPerson: boolean;
+  /** Group size limits; only meaningful when pricePerPerson is true. */
+  minPeople: number;
+  maxPeople: number;
   popular: boolean;
 }
 
@@ -124,6 +127,8 @@ export function buildCatalog(rules: PricingRule[]): Catalog {
         photos: metaString(r.meta, "photos") ?? "",
         durationHours: hours > 0 ? hours : DEFAULT_DURATION_HOURS,
         pricePerPerson: r.meta?.price_per_person === true || r.unit === "per_person",
+        minPeople: toNumber(r.meta?.min_people as number | string | undefined) || 2,
+        maxPeople: toNumber(r.meta?.max_people as number | string | undefined) || 100,
         popular: r.meta?.popular === true,
       };
     })

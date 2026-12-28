@@ -41,7 +41,7 @@ const SERVICES = [
 ];
 
 export default async function HomePage() {
-  const [heroSrc, portraitsSrc, sportSrc, carSrc] = await Promise.all([
+  const [hero, portraitsSrc, sportSrc, carSrc] = await Promise.all([
     getHero(),
     getCover("portraits"),
     getCover("sport"),
@@ -53,15 +53,16 @@ export default async function HomePage() {
 
       {/* ── Hero ─────────────────────────────────────────────────────── */}
       <section className="relative flex flex-col items-center justify-center min-h-[100svh] text-center overflow-hidden bg-black">
-        {heroSrc && (
-          <Image
-            src={heroSrc}
-            alt=""
-            fill
-            priority
-            unoptimized
-            className="object-cover object-center"
-          />
+        {hero && (
+          <picture>
+            <source media="(orientation: portrait)" srcSet={hero.tall} />
+            <img
+              src={hero.wide}
+              alt=""
+              fetchPriority="high"
+              className="absolute inset-0 w-full h-full object-cover object-center"
+            />
+          </picture>
         )}
         <div className="absolute inset-0 bg-black/50" />
         <div className="relative z-10 flex flex-col items-center gap-6 px-4 max-w-3xl">

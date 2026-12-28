@@ -180,5 +180,5 @@ def test_revision_chain():
     cfg = Config(str(BACKEND / "alembic.ini"))
     cfg.set_main_option("script_location", str(BACKEND / "alembic"))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_current_head() == "002_resume_truth_coding"
+    assert script.get_current_head() == "003_group_size"
     assert script.get_revision("002_resume_truth_coding").down_revision == "001_string_package_id"

@@ -94,6 +94,8 @@ export interface QuoteRequest {
   /** YYYY-MM-DD */
   date: string;
   location: string;
+  /** Required for per-person packages */
+  group_size: number | null;
 }
 
 export interface QuoteLineItem {
@@ -154,6 +156,8 @@ export interface BookingPayload {
   start_time: string;
   end_time: string;
   location: string;
+  /** Required for per-person packages */
+  group_size: number | null;
   special_notes: string | null;
   name: string;
   email: string;
