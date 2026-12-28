@@ -24,6 +24,10 @@ class PricingRule(SQLModel, table=True):
 
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     rule_type: RuleType
+    # Stable public identifier (e.g. "headshot-basic"); the booking flow and
+    # the frontend reference catalog rules by slug. Nullable so admin-created
+    # rules without one keep working.
+    slug: Optional[str] = Field(default=None, unique=True, index=True)
     name: str = Field(index=True)
     description: Optional[str] = Field(default=None)
     base_price: Decimal = Field(default=Decimal("0.00"), decimal_places=2, max_digits=10)

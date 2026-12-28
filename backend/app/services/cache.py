@@ -80,6 +80,31 @@ def delete(key: str) -> None:
     _local.pop(key, None)
 
 
+def delete_prefix(prefix: str) -> None:
+    """Delete every key that starts with `prefix` (fail-open).
+
+    Redis uses SCAN (never KEYS, which blocks the server) and deletes in
+    batches. The in-process store is always cleared too, since entries may
+    have been written there while Redis was unreachable.
+    """
+    client = _redis()
+    if client is not None:
+        try:
+            # Collect first, delete after: removing keys while a SCAN cursor
+            # is mid-iteration can skip entries.
+            keys = list(client.scan_iter(match=f"{_escape_glob(prefix)}*", count=500))
+            for i in range(0, len(keys), 500):
+                client.delete(*keys[i:i + 500])
+        except Exception:
+            pass
+    for key in [k for k in _local if k.startswith(prefix)]:
+        _local.pop(key, None)
+
+
+def _escape_glob(text: str) -> str:
+    return "".join(f"\\{ch}" if ch in "*?[]\\" else ch for ch in text)
+
+
 def reset_for_tests() -> None:
     """Drop the memoized client and local store (used by the test suite)."""
     global _client, _next_retry

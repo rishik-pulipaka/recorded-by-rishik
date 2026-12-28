@@ -21,7 +21,7 @@ type SettingsData = {
 const DEFAULT_HOURS: BusinessHour[] = DAYS.map((_, i) => ({
   day: i,
   open: "09:00",
-  close: "19:00",
+  close: "17:00",
   enabled: i >= 1 && i <= 6,
 }));
 

@@ -1,3 +1,7 @@
+# Render does not run migrations or the seed: before deploying a new backend release,
+# run `alembic upgrade head` and `python -m app.seed` against the production database
+# manually (see ../DEPLOY.md). Variable values are set in the dashboard (sync: false);
+# REDIS_URL and the S3/AWS variables are optional (in-process cache / S3 endpoints return 503 when unset).
 services:
   - type: web
     name: recorded-by-rishik-api
