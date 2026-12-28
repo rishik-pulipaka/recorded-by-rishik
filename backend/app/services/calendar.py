@@ -40,9 +40,9 @@ _HHMM_LEN = 5
 
 
 def default_business_hours_ui() -> list[dict]:
-    # Sun closed; Mon–Sat 09:00–19:00.
+    # Sunday closed, Monday to Saturday 9 to 5. Edit on /admin/settings.
     return [
-        {"day": i, "open": "09:00", "close": "19:00", "enabled": 1 <= i <= 6}
+        {"day": i, "open": "09:00", "close": "17:00", "enabled": 1 <= i <= 6}
         for i in range(7)
     ]
 

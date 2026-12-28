@@ -28,7 +28,7 @@ def test_db_booking_blocks_overlapping_slots(client, db_booking):
     # 18:00-19:30Z = 10:00-11:30 PST -> the 10:00 and 11:00 slots
     db_booking("2026-11-20T18:00:00", "2026-11-20T19:30:00")
     slots = _slots(client)
-    assert len(slots) == 10
+    assert len(slots) == 8
     assert _busy_hours(slots) == [10, 11]
 
 
@@ -68,13 +68,13 @@ def test_google_failure_fails_open_but_db_still_blocks(client, db_booking, googl
     google.fail = True
     db_booking("2026-11-20T18:00:00", "2026-11-20T19:00:00")
     slots = _slots(client)
-    assert len(slots) == 10 and _busy_hours(slots) == [10]
+    assert len(slots) == 8 and _busy_hours(slots) == [10]
 
 
 def test_no_availability_invented_outside_business_hours(client):
     assert _slots(client, "from=2026-11-22&to=2026-11-22") == []  # Sunday closed
     slots = _slots(client)
-    assert slots[0]["start"].startswith("2026-11-20T09:00") and slots[-1]["end"].startswith("2026-11-20T19:00")
+    assert slots[0]["start"].startswith("2026-11-20T09:00") and slots[-1]["end"].startswith("2026-11-20T17:00")
 
 
 # ── range validation ─────────────────────────────────────────────────────────
@@ -130,7 +130,7 @@ def test_calendar_connect_invalidates_cache(client, db_booking, as_admin, monkey
 # ── business hours ───────────────────────────────────────────────────────────
 
 def _hours(**overrides):
-    days = [{"day": i, "open": "09:00", "close": "19:00", "enabled": 1 <= i <= 6} for i in range(7)]
+    days = [{"day": i, "open": "09:00", "close": "17:00", "enabled": 1 <= i <= 6} for i in range(7)]
     for day, change in overrides.items():
         days[int(day[1:])].update(change)
     return days
