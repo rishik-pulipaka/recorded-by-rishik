@@ -203,7 +203,7 @@ def test_generic_put_validates_and_invalidates(client, as_admin):
 def test_malformed_stored_hours_fall_back_instead_of_crashing(client, session):
     session.add(Setting(key="business_hours_ui", value="garbage"))
     session.commit()
-    assert len(_slots(client)) == 10
+    assert len(_slots(client)) == 8
 
 
 def test_legacy_business_hours_still_honored(client, session):

@@ -208,7 +208,7 @@ class CalendarService:
         _, hours = self._business_hours()
         result = []
         for day in range(7):
-            opens, closes = hours.get((day - 1) % 7, (time(9, 0), time(19, 0)))
+            opens, closes = hours.get((day - 1) % 7, (time(9, 0), time(17, 0)))
             result.append({
                 "day": day,
                 "open": opens.strftime("%H:%M"),

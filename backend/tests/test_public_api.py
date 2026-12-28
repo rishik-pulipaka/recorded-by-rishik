@@ -90,7 +90,7 @@ def test_availability_slots_are_business_hours_pacific(client):
     resp = client.get("/api/v1/availability?from=2026-11-09&to=2026-11-09")
     assert resp.status_code == 200
     slots = resp.json()
-    assert len(slots) == 10
+    assert len(slots) == 8
     # 9 AM Pacific (PST, UTC-8 in November), not 9 AM UTC
     assert slots[0]["start"].startswith("2026-11-09T09:00")
     assert slots[0]["start"].endswith("-08:00")
