@@ -16,6 +16,7 @@ from app.models.pricing import PricingRule, RuleType
 from app.schemas.quote import QuoteLineItem, QuoteRequest, QuoteResponse
 
 CENT = Decimal("0.01")
+MAX_GROUP_SIZE = 100
 QUOTE_TTL = timedelta(hours=24)
 
 
@@ -65,6 +66,7 @@ class QuoteCalculation:
     modifiers: list[QuoteLineItem]
     subtotal: Decimal
     total: Decimal
+    group_size: int | None = None
     valid_until: datetime = field(default_factory=lambda: datetime.now(timezone.utc) + QUOTE_TTL)
 
     @property
@@ -127,16 +129,35 @@ class QuoteEngine:
             or mod.name.lower().startswith("weekend")
         )
 
+    @staticmethod
+    def _validated_group_size(package: PricingRule, group_size: int | None) -> int | None:
+        """People to charge for: required for per-person packages, None otherwise."""
+        meta = package.meta if isinstance(package.meta, dict) else {}
+        if package.unit != "per_person" and not meta.get("price_per_person"):
+            return None
+        if group_size is None:
+            raise PricingValidationError("Please say how many people are in the group")
+        low, high = int(meta.get("min_people") or 2), int(meta.get("max_people") or MAX_GROUP_SIZE)
+        if not low <= group_size <= high:
+            raise PricingValidationError(f"'{package.name}' is for {low} to {high} people")
+        return group_size
+
     def calculate_detailed(
         self,
         shoot_type: str,
         package_ref: Any,
         addon_refs: Iterable[Any],
         on_date: date,
+        group_size: int | None = None,
     ) -> QuoteCalculation:
         package, addons = self.resolve_selection(shoot_type, package_ref, addon_refs)
+        people = self._validated_group_size(package, group_size)
 
-        line_items = [QuoteLineItem(label=package.name, amount=money(package.base_price), unit=package.unit or "flat")]
+        line_items = [QuoteLineItem(
+            label=f"{package.name}, {people} people" if people else package.name,
+            amount=money(package.base_price * (people or 1)),
+            unit=package.unit or "flat",
+        )]
         for addon in addons:
             line_items.append(QuoteLineItem(label=addon.name, amount=money(addon.base_price), unit=addon.unit or "flat"))
         subtotal = money(sum((i.amount for i in line_items), Decimal("0")))
@@ -165,10 +186,11 @@ class QuoteEngine:
             modifiers=modifiers,
             subtotal=subtotal,
             total=total,
+            group_size=people,
         )
 
     def calculate(self, req: QuoteRequest) -> QuoteResponse:
-        calc = self.calculate_detailed(req.shoot_type, req.package_id, req.addon_ids, req.date)
+        calc = self.calculate_detailed(req.shoot_type, req.package_id, req.addon_ids, req.date, req.group_size)
         return QuoteResponse(
             id=uuid.uuid4(),  # Replaced by the persisted Quote id in the router
             package_id=calc.package.id,

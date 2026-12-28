@@ -30,19 +30,21 @@ def _shoot(slug: str, name: str, description: str, emoji: str, sort: int) -> dic
 
 def _package(
     slug: str, shoot_type: str, name: str, price: int, photos: str, description: str,
-    duration_hours: float, sort: int, per_person: bool = False, popular: bool = False,
+    duration_hours: float, sort: int, people: tuple[int, int] | None = None, popular: bool = False,
 ) -> dict:
     meta: dict = {
         "shoot_type": shoot_type,
         "photos": photos,
         "duration_hours": duration_hours,
-        "price_per_person": per_person,
+        "price_per_person": people is not None,
     }
+    if people:
+        meta["min_people"], meta["max_people"] = people
     if popular:
         meta["popular"] = True
     return {
         "rule_type": RuleType.package, "slug": slug, "name": name, "description": description,
-        "base_price": Decimal(price), "unit": "per_person" if per_person else "flat",
+        "base_price": Decimal(price), "unit": "per_person" if people else "flat",
         "sort_order": sort, "meta": meta,
     }
 
@@ -65,15 +67,15 @@ SEED_RULES: list[dict] = [
     _package("headshot-basic", "headshots", "Basic", 65, "3", "Quick professional update", 0.5, 1),
     _package("headshot-standard", "headshots", "Standard", 100, "5", "Covers all the bases — the most popular choice", 0.75, 2, popular=True),
     _package("headshot-pro", "headshots", "Pro", 175, "10", "Full coverage with multiple looks", 1, 3),
-    _package("group-headshot-sm", "group_headshots", "Small Group (2–4)", 55, "3 per person", "Priced per person — 3 photos each", 1, 4, per_person=True),
-    _package("group-headshot-md", "group_headshots", "Medium Group (5–9)", 45, "3 per person", "Priced per person — 3 photos each", 1.5, 5, per_person=True),
-    _package("group-headshot-lg", "group_headshots", "Large Group (10+)", 40, "3 per person", "Priced per person — 3 photos each", 2, 6, per_person=True),
+    _package("group-headshot-sm", "group_headshots", "Small Group (2–4)", 55, "3 per person", "Priced per person — 3 photos each", 1, 4, people=(2, 4)),
+    _package("group-headshot-md", "group_headshots", "Medium Group (5–9)", 45, "3 per person", "Priced per person — 3 photos each", 1.5, 5, people=(5, 9)),
+    _package("group-headshot-lg", "group_headshots", "Large Group (10+)", 40, "3 per person", "Priced per person — 3 photos each", 2, 6, people=(10, 100)),
     _package("modeling-basic", "modeling", "Basic", 85, "6", "Essential portfolio starter", 1, 7),
     _package("modeling-standard", "modeling", "Standard", 130, "10–12", "Strong portfolio coverage", 1.5, 8),
     _package("modeling-pro", "modeling", "Pro", 200, "15–18", "Full portfolio build with multiple looks", 2, 9),
-    _package("group-modeling-sm", "group_modeling", "Small Group (2–4)", 70, "6 per person", "Priced per person — 6 photos each", 1.5, 10, per_person=True),
-    _package("group-modeling-md", "group_modeling", "Medium Group (5–9)", 60, "6 per person", "Priced per person — 6 photos each", 2, 11, per_person=True),
-    _package("group-modeling-lg", "group_modeling", "Large Group (10+)", 55, "6 per person", "Priced per person — 6 photos each", 2.5, 12, per_person=True),
+    _package("group-modeling-sm", "group_modeling", "Small Group (2–4)", 70, "6 per person", "Priced per person — 6 photos each", 1.5, 10, people=(2, 4)),
+    _package("group-modeling-md", "group_modeling", "Medium Group (5–9)", 60, "6 per person", "Priced per person — 6 photos each", 2, 11, people=(5, 9)),
+    _package("group-modeling-lg", "group_modeling", "Large Group (10+)", 55, "6 per person", "Priced per person — 6 photos each", 2.5, 12, people=(10, 100)),
 
     # ── Add-ons ───────────────────────────────────────────────────────────────
     _addon("extra-edits", "Extra Edits", "+5 fully edited photos", 25, 1),

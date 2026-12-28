@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class QuoteLineItem(BaseModel):
@@ -18,6 +18,8 @@ class QuoteRequest(BaseModel):
     addon_ids: list[uuid.UUID | str] = []
     date: date
     location: str
+    # Required for per-person packages, ignored for the rest
+    group_size: int | None = Field(default=None, ge=1)
     # Optional: used to associate quote with a logged-in user
     user_id: uuid.UUID | None = None
 

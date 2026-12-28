@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -31,7 +32,8 @@ from app.schemas.pricing import PricingRuleCreate, PricingRuleRead, PricingRuleU
 from app.schemas.user import UserRead
 from app.schemas.settings import AdminSettingsUpdate, validate_business_hours
 from app.services.calendar import CalendarService
-from app.services.email import EmailService
+from app.services.email import EmailService, safely
+from app.services.settings import notification_email
 from app.services import cache, scheduling, storage
 from app.services.deliverables import build_download
 from app.services.quote_engine import money
@@ -39,6 +41,8 @@ from app.schemas.upload import PresignRequest, PresignResponse
 from app.routers.public import PRICING_CACHE_KEY, invalidate_availability_cache
 
 UPLOAD_URL_TTL = 900
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(dependencies=[Depends(get_admin_user)])
 
@@ -214,18 +218,17 @@ def update_booking(
         if new_status == BookingStatus.confirmed:
             client = session.get(User, booking.client_id)
             if client:
-                try:
-                    EmailService().send_booking_confirmed_client(booking, client)
-                except Exception:
-                    pass
+                safely(EmailService(notification_email(session)).send_booking_confirmed_client, booking, client)
                 try:
                     CalendarService(session).create_booking_event(booking, client)
                 except Exception:
-                    pass
+                    logger.exception("Calendar event failed for booking %s", booking.id)
         elif new_status == BookingStatus.cancelled or (
             new_status == BookingStatus.archived and old_status != BookingStatus.completed
         ):
             _release_calendar_event(session, booking)
+            if new_status == BookingStatus.cancelled:
+                _notify_cancelled(session, booking)
         session.refresh(booking)
     return booking
 
@@ -257,6 +260,7 @@ def cancel_booking(
     session.commit()
     invalidate_availability_cache()
     _release_calendar_event(session, booking)
+    _notify_cancelled(session, booking)
 
 
 @router.get("/bookings/{booking_id}/events", response_model=list[BookingEventRead])
@@ -301,13 +305,16 @@ def send_message(
 
 
 def _notify_deliverable(session: Session, booking: Booking, deliverable: Deliverable) -> None:
-    """Email the client after the commit; failures are swallowed."""
-    try:
-        client = session.get(User, booking.client_id)
-        if client:
-            EmailService().send_deliverables_ready(booking, client, deliverable)
-    except Exception:
-        pass
+    """Email the client after the commit; failures are logged, not raised."""
+    client = session.get(User, booking.client_id)
+    if client:
+        safely(EmailService(notification_email(session)).send_deliverables_ready, booking, client, deliverable)
+
+
+def _notify_cancelled(session: Session, booking: Booking) -> None:
+    client = session.get(User, booking.client_id)
+    if client:
+        safely(EmailService(notification_email(session)).send_booking_cancelled, booking, client)
 
 
 @router.post("/bookings/{booking_id}/deliverables", response_model=DeliverableRead, status_code=201)

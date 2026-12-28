@@ -21,6 +21,7 @@ export function quoteKey(params: QuoteRequest | null): string | null {
     [...params.addon_ids].sort(),
     params.date,
     params.location,
+    params.group_size,
   ]);
 }
 

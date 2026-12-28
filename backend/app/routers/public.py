@@ -1,5 +1,6 @@
 import hashlib
 import json
+import logging
 import re
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -28,8 +29,11 @@ from app.services.quote_engine import (
 )
 from app.services import scheduling
 from app.services.calendar import CalendarService
-from app.services.email import EmailService
+from app.services.email import EmailService, safely
+from app.services.settings import notification_email
 from app.services import cache
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -67,7 +71,7 @@ def _pricing_http_error(exc: PricingValidationError) -> HTTPException:
 def create_quote(req: QuoteRequest, session: Session = Depends(get_session)):
     engine = QuoteEngine(session)
     try:
-        calc = engine.calculate_detailed(req.shoot_type, req.package_id, req.addon_ids, req.date)
+        calc = engine.calculate_detailed(req.shoot_type, req.package_id, req.addon_ids, req.date, req.group_size)
     except PricingValidationError as exc:
         raise _pricing_http_error(exc) from exc
 
@@ -79,6 +83,7 @@ def create_quote(req: QuoteRequest, session: Session = Depends(get_session)):
         # Quote.package_id is a string column holding the rule UUID.
         package_id=str(calc.package.id),
         service_date=req.date,
+        group_size=calc.group_size,
         addons=calc.addon_snapshots,
         total=calc.total,
         valid_until=calc.valid_until,
@@ -135,24 +140,32 @@ def _frontend_origin() -> str:
 
 
 @router.get("/admin/settings/google-calendar/callback", include_in_schema=False)
-def google_calendar_callback(code: str, session: Session = Depends(get_session)):
+def google_calendar_callback(
+    code: str | None = None,
+    state: str | None = None,
+    session: Session = Depends(get_session),
+):
     """OAuth redirect target. Google sends the user's browser here with a one-shot
     `code` after they grant calendar permission. We exchange it for a refresh
     token (stored in the settings table) and bounce the browser back to the
     admin settings page on the frontend.
 
     No auth dependency: Google's redirect is a top-level browser navigation
-    that cannot carry a Bearer token. The flow is protected by Google verifying
-    the redirect_uri against the registered list and the code being single-use.
+    that cannot carry a Bearer token. The single-use `state` issued to the admin
+    by the connect endpoint is what proves this request belongs to them.
     """
     try:
-        CalendarService(session).exchange_code(code)
+        cal = CalendarService(session)
+        if not code or not cal.consume_oauth_state(state):
+            raise ValueError("Calendar connect was not started by the admin, or it expired")
+        cal.exchange_code(code)
         invalidate_availability_cache()
         return RedirectResponse(
             url=f"{_frontend_origin()}/admin/settings?calendar=connected",
             status_code=302,
         )
     except Exception:
+        logger.exception("Google Calendar connect failed")
         return RedirectResponse(
             url=f"{_frontend_origin()}/admin/settings?calendar=error",
             status_code=302,
@@ -180,6 +193,7 @@ def _booking_fingerprint(payload: BookingCreate, start_utc: datetime, end_utc: d
         "start": scheduling.to_db(start_utc).isoformat(),
         "end": scheduling.to_db(end_utc).isoformat(),
         "location": payload.location.strip(),
+        "group_size": payload.group_size,
         "special_notes": (payload.special_notes or "").strip(),
         "name": payload.name.strip(),
         "email": str(payload.email).strip().lower(),
@@ -233,6 +247,8 @@ def _load_convertible_quote(session: Session, raw_id: str, calc, shoot_type: str
         raise HTTPException(status_code=422, detail="Quote does not match the selected package")
     if _quote_addon_ids(quote) != {str(a.id) for a in calc.addons}:
         raise HTTPException(status_code=422, detail="Quote does not match the selected add-ons")
+    if quote.group_size != calc.group_size:
+        raise HTTPException(status_code=422, detail="Quote does not match the group size")
     if quote.service_date is not None and (quote.service_date.weekday() >= 5) != (calc.service_date.weekday() >= 5):
         raise HTTPException(
             status_code=409,
@@ -276,12 +292,11 @@ def create_booking(
 
     invalidate_availability_cache()
 
-    email_svc = EmailService()
-    try:
-        email_svc.send_booking_received_admin(booking, user)
-        email_svc.send_booking_confirmation_client(booking, user)
-    except Exception:
-        pass
+    # Sent separately: a client address that bounces must not hide a booking from
+    # the admin, and neither may undo the saved booking.
+    email_svc = EmailService(notification_email(session))
+    safely(email_svc.send_booking_received_admin, booking, user)
+    safely(email_svc.send_booking_confirmation_client, booking, user)
 
     return booking
 
@@ -300,7 +315,7 @@ def _create_booking(
     # The weekend modifier follows the Pacific calendar date of the start.
     try:
         calc = QuoteEngine(session).calculate_detailed(
-            shoot_type, payload.package_id, payload.addon_ids, scheduling.business_date(start_utc)
+            shoot_type, payload.package_id, payload.addon_ids, scheduling.business_date(start_utc), payload.group_size
         )
     except PricingValidationError as exc:
         raise _pricing_http_error(exc) from exc
@@ -339,6 +354,7 @@ def _create_booking(
         start_time=scheduling.to_db(start_utc),
         end_time=scheduling.to_db(end_utc),
         location=payload.location,
+        group_size=calc.group_size,
         special_notes=payload.special_notes,
         quote_total=money(total),
         deposit_amount=0,
@@ -368,6 +384,7 @@ def _create_booking(
             "addons": addon_snapshots,
             "quote_id": str(quote.id) if quote is not None else None,
             "quote_total": str(money(total)),
+            "group_size": calc.group_size,
         },
         created_by=user.id,
     ))
@@ -384,9 +401,8 @@ def _create_booking(
 
 
 @router.post("/contact", status_code=204)
-def contact_form(payload: ContactFormSubmission):
-    email_svc = EmailService()
-    try:
-        email_svc.send_contact_form(payload)
-    except Exception:
-        pass  # Email errors logged by Sentry; don't surface to client
+def contact_form(payload: ContactFormSubmission, session: Session = Depends(get_session)):
+    # The message is not stored anywhere else, so never report success when the
+    # email did not go out.
+    if not safely(EmailService(notification_email(session)).send_contact_form, payload):
+        raise HTTPException(status_code=502, detail="Your message could not be sent. Please email me directly.")

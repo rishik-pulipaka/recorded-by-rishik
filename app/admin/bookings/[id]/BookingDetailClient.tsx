@@ -47,6 +47,7 @@ export type BookingDetail = {
   start_time: string;
   end_time: string;
   location: string;
+  group_size?: number | null;
   status: string;
   quote_total: number | string;
   deposit_amount: number | string;
@@ -280,6 +281,7 @@ export default function BookingDetailClient({ booking: initial }: { booking: Boo
           <div>
             <p className="text-white/40 text-xs mb-0.5">Location</p>
             <p>{booking.location}</p>
+            {booking.group_size ? <p>{booking.group_size} people</p> : null}
           </div>
           {booking.addons.length > 0 && (
             <div>

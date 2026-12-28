@@ -113,7 +113,8 @@ def test_calendar_callback_invalidates_cache(client, db_booking, monkeypatch):
     _slots(client)
     db_booking("2026-11-20T18:00:00", "2026-11-20T19:00:00")
     monkeypatch.setattr(CalendarService, "exchange_code", lambda self, code: None)
-    resp = client.get("/api/v1/admin/settings/google-calendar/callback?code=abc", follow_redirects=False)
+    monkeypatch.setattr(CalendarService, "consume_oauth_state", lambda self, state: state == "good")
+    resp = client.get("/api/v1/admin/settings/google-calendar/callback?code=abc&state=good", follow_redirects=False)
     assert resp.status_code == 302 and "calendar=connected" in resp.headers["location"]
     assert _busy_hours(_slots(client)) == [10]
 
