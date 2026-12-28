@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -33,6 +33,7 @@ import {
   isValidIso,
   pacificToday,
 } from "@/lib/scheduling";
+import { CONTACT_EMAIL } from "@/lib/contact";
 import { useQuote, type QuoteState } from "./useQuote";
 
 const mono = Montserrat({ subsets: ["latin"], weight: "400" });
@@ -319,7 +320,7 @@ export default function BookPage() {
       setSubmitError(
         status === 409
           ? `${message}. Your details are saved. Review your selections or pick another time, then try again.`
-          : message
+          : `${message} Your details are still here. If it keeps failing, email ${CONTACT_EMAIL} and I'll book you in myself.`
       );
       // A quote the backend rejected (expired/used) must be replaced before the next attempt.
       if (/quote/i.test(message)) retryQuote();
@@ -608,8 +609,8 @@ function Step2({
         </p>
       )}
       {packages.map((pkg) => (
+        <Fragment key={pkg.id}>
         <button
-          key={pkg.id}
           onClick={() => onChange(pkg.id)}
           className={`text-left p-6 rounded-xl border transition-all duration-200 flex items-center justify-between gap-4 ${
             value === pkg.id ? "border-white bg-white/10" : "border-white/15 hover:border-white/40"
@@ -630,33 +631,34 @@ function Step2({
             {pkg.pricePerPerson && <p className="text-xs text-white/40">per person</p>}
           </div>
         </button>
+        {askSize && pkg.id === chosen.id && (
+          <div className="border border-white/15 rounded-xl p-6">
+            <label htmlFor="group-size" className="block text-sm text-white/70 mb-2">
+              How many people? ({chosen.minPeople} to {chosen.maxPeople})
+            </label>
+            <input
+              id="group-size"
+              type="number"
+              inputMode="numeric"
+              min={chosen.minPeople}
+              max={chosen.maxPeople}
+              step={1}
+              value={groupSize ?? ""}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                onGroupSize(e.target.value !== "" && Number.isInteger(n) ? n : null);
+              }}
+              className={`${inputCls(!sizeOk)} sm:w-40`}
+            />
+            {!sizeOk && (
+              <p className="text-red-400 text-xs mt-2">
+                This group is for {chosen.minPeople} to {chosen.maxPeople} people. Pick another group for a different size.
+              </p>
+            )}
+          </div>
+        )}
+        </Fragment>
       ))}
-      {askSize && (
-        <div className="border border-white/15 rounded-xl p-6">
-          <label htmlFor="group-size" className="block text-sm text-white/70 mb-2">
-            How many people? ({chosen.minPeople} to {chosen.maxPeople})
-          </label>
-          <input
-            id="group-size"
-            type="number"
-            inputMode="numeric"
-            min={chosen.minPeople}
-            max={chosen.maxPeople}
-            step={1}
-            value={groupSize ?? ""}
-            onChange={(e) => {
-              const n = Number(e.target.value);
-              onGroupSize(e.target.value !== "" && Number.isInteger(n) ? n : null);
-            }}
-            className={`${inputCls(!sizeOk)} sm:w-40`}
-          />
-          {!sizeOk && (
-            <p className="text-red-400 text-xs mt-2">
-              This group is for {chosen.minPeople} to {chosen.maxPeople} people. Pick another group for a different size.
-            </p>
-          )}
-        </div>
-      )}
       <NavRow onBack={onBack} onNext={askSize && sizeOk ? onNext : undefined} hideNext={!askSize} />
     </div>
   );

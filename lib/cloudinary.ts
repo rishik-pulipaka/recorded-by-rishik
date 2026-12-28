@@ -1,3 +1,4 @@
+import { unstable_cache } from "next/cache";
 import { v2 as cloudinary } from "cloudinary";
 import type { GalleryImage } from "./cloudinaryLoader";
 
@@ -44,32 +45,76 @@ export async function getGalleryImages(folder: string): Promise<GalleryImage[]> 
   }
 }
 
-export async function getHero(): Promise<string | null> {
-  try {
+export type Hero = { wide: string; tall: string };
+
+// Where the crop lands is chosen by Cloudinary (gravity: auto), so heads stay
+// in the frame. Shapes match the screens they are shown on.
+const HERO_SHAPES = {
+  wide: { width: 2400, height: 1350 },
+  tall: { width: 1200, height: 2130 },
+} as const;
+
+function heroUrl(publicId: string, shape: keyof typeof HERO_SHAPES): string {
+  return cloudinary.url(publicId, {
+    secure: true,
+    transformation: [
+      {
+        ...HERO_SHAPES[shape],
+        crop: "fill",
+        gravity: "auto",
+        quality: "auto:good",
+        fetch_format: "auto",
+      },
+    ],
+  });
+}
+
+function pickRandom<T>(items: T[]): T {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+// Remember the list of photos for 5 minutes instead of asking Cloudinary on
+// every visit. The random pick still happens on every visit. Errors are thrown
+// so a failed lookup is never remembered.
+const getHeroPool = unstable_cache(
+  async (): Promise<SearchResource[]> => {
+    const slim = (list: unknown): SearchResource[] =>
+      ((list ?? []) as SearchResource[]).map(({ public_id, width, height }) => ({
+        public_id,
+        width,
+        height,
+      }));
     const tagged = await cloudinary.search
-      .expression("tags=hero")
+      .expression("resource_type:image AND tags=hero")
       .max_results(100)
       .execute();
-    let pool = (tagged.resources ?? []) as SearchResource[];
-    if (pool.length === 0) {
-      const galleries = ["portraits", "sport", "cars", "wildlife"];
-      const expr = galleries
-        .map((f) => `folder="${f}" OR asset_folder="${f}"`)
-        .join(" OR ");
-      const fallback = await cloudinary.search
-        .expression(expr)
-        .max_results(200)
-        .execute();
-      pool = (fallback.resources ?? []) as SearchResource[];
-    }
+    if (tagged.resources?.length) return slim(tagged.resources);
+    const all = await cloudinary.search
+      .expression(
+        ["portraits", "sport", "cars", "wildlife"].map(folderExpression).join(" OR ")
+      )
+      .max_results(200)
+      .execute();
+    return slim(all.resources);
+  },
+  ["hero-pool"],
+  { revalidate: 300 }
+);
+
+/**
+ * A random hero for this visit: a wide photo for wide screens and a tall photo
+ * for phones. Falls back to any photo if there is none in the right shape.
+ */
+export async function getHero(): Promise<Hero | null> {
+  try {
+    const pool = await getHeroPool();
     if (pool.length === 0) return null;
-    const pick = pool[Math.floor(Math.random() * pool.length)];
-    return cloudinary.url(pick.public_id, {
-      secure: true,
-      transformation: [
-        { width: 2400, crop: "limit", quality: "auto:best", fetch_format: "auto" },
-      ],
-    });
+    const wide = pool.filter((r) => r.width > r.height);
+    const tall = pool.filter((r) => r.height > r.width);
+    return {
+      wide: heroUrl(pickRandom(wide.length ? wide : pool).public_id, "wide"),
+      tall: heroUrl(pickRandom(tall.length ? tall : pool).public_id, "tall"),
+    };
   } catch (err) {
     console.error("Cloudinary hero lookup failed:", err);
     return null;

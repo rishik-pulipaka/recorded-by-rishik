@@ -3,6 +3,7 @@ import pinterest_icon from "../../public/pinterest_icon.png"
 import mail_icon from "../../public/mail_icon.png"
 import Image from "next/image"
 import Link from "next/link"
+import { CONTACT_EMAIL } from "@/lib/contact"
 
 export default function Footer() {
     return (
@@ -18,7 +19,7 @@ export default function Footer() {
                 <Image src={pinterest_icon} alt="pinterest icon" />
               </div>
             </Link>
-            <Link target="_blank" href="https://www.google.com/">
+            <Link href={`mailto:${CONTACT_EMAIL}`} aria-label="Email Rishik">
               <div className="size-[23px]">
                 <Image src={mail_icon} alt="mail icon" />
               </div>
