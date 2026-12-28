@@ -7,7 +7,9 @@ import { z } from "zod";
 import { Montserrat } from "next/font/google";
 import { useRouter } from "next/navigation";
 import { SHOOT_TYPES, PACKAGES, ADDONS, computeQuote } from "@/lib/pricing";
-import { submitBooking } from "@/lib/api";
+import { submitBooking, warmUpApi } from "@/lib/api";
+import { pacificToDate } from "@/lib/pacificTime";
+import { CONTACT_EMAIL } from "@/lib/contact";
 
 const mono = Montserrat({ subsets: ["latin"], weight: "400" });
 const semibold = Montserrat({ subsets: ["latin"], weight: "600" });
@@ -63,7 +65,7 @@ function generateSlots(dateStr: string) {
   const slots = [];
   for (let h = 9; h <= 18; h++) {
     const label = h < 12 ? `${h}:00 AM` : h === 12 ? "12:00 PM" : `${h - 12}:00 PM`;
-    slots.push({ value: `${h}:00`, label });
+    slots.push({ value: `${String(h).padStart(2, "0")}:00`, label });
   }
   return slots;
 }
@@ -96,6 +98,8 @@ export default function BookPage() {
       if (saved) setDraft(JSON.parse(saved) as BookingDraft);
     } catch {}
     setHydrated(true);
+    // The booking server sleeps when idle. Wake it now so submitting is quick.
+    warmUpApi();
   }, []);
 
   // Persist on every change
@@ -127,7 +131,7 @@ export default function BookPage() {
       const pkg = PACKAGES.find((p) => p.id === draft.packageId);
       if (!pkg) throw new Error("Invalid package");
 
-      const startDatetime = new Date(`${draft.date}T${draft.timeSlot}:00`);
+      const startDatetime = pacificToDate(draft.date, draft.timeSlot);
       const endDatetime = new Date(startDatetime.getTime() + pkg.durationHours * 3600000);
 
       const payload = {
@@ -144,13 +148,18 @@ export default function BookPage() {
         phone: draft.phone,
       };
 
-      let bookingId = "demo";
+      // If this fails, the client must see it. Never show the confirmation
+      // page for a booking that was not saved.
+      let bookingId: string;
       try {
-        const result = (await submitBooking(payload)) as { id: string };
+        const result = (await submitBooking(payload)) as { id?: string } | null;
+        if (!result?.id) throw new Error("No booking id returned");
         bookingId = result.id;
-      } catch {
-        // Backend not connected — proceed to confirmation with demo ID
-        bookingId = "demo";
+      } catch (err) {
+        console.error("Booking request failed:", err);
+        throw new Error(
+          `I couldn't confirm that your request went through. Your details are still here. Please email ${CONTACT_EMAIL} and I'll book you in myself.`
+        );
       }
 
       sessionStorage.removeItem(STORAGE_KEY);
@@ -602,7 +611,7 @@ function StepReview({
         { label: "Session Type", value: shootType?.name, step: 1 },
         { label: "Package", value: pkg ? `${pkg.name} — $${pkg.price}` : "", step: 2 },
         { label: "Add-ons", value: selectedAddons.length ? selectedAddons.map((a) => a.name).join(", ") : "None", step: 3 },
-        { label: "Date & Time", value: draft.date ? `${formatDate(draft.date)} at ${draft.timeSlot}` : "", step: 4 },
+        { label: "Date & Time", value: draft.date ? `${formatDate(draft.date)} at ${generateSlots(draft.date).find((x) => x.value === draft.timeSlot)?.label ?? draft.timeSlot} Pacific Time` : "", step: 4 },
         {
           label: "Location",
           value:

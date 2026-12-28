@@ -18,6 +18,12 @@ async function apiFetch<T>(
   return res.json() as Promise<T>;
 }
 
+/** Fire-and-forget ping that wakes the backend. The reply is ignored. */
+export function warmUpApi(): void {
+  if (!API_URL) return;
+  fetch(`${API_URL}/health`, { mode: "no-cors", cache: "no-store" }).catch(() => {});
+}
+
 export async function submitBooking(data: unknown) {
   return apiFetch("/api/v1/bookings", {
     method: "POST",
